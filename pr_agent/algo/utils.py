@@ -504,6 +504,8 @@ def convert_to_markdown_v2(output_data: dict,
                         start_line = _as_line(issue.get('start_line')) or 0
                         end_line = _as_line(issue.get('end_line')) or start_line
                         valid_lines = 0 < start_line <= end_line
+                        file_line = f"{relevant_file}:{start_line}-{end_line}" if relevant_file and valid_lines else ""
+                        file_line_suffix = f" <em>{file_line}</em>" if file_line else ""
                         if git_provider and valid_lines:
                             reference_link = git_provider.get_line_link(relevant_file, start_line, end_line)
                         else:
@@ -516,21 +518,24 @@ def convert_to_markdown_v2(output_data: dict,
                                 if relevant_lines_str:
                                     issue_str = (
                                         f"<details><summary><a href='{reference_link}'>"
-                                        f"<strong>{issue_header}</strong></a>\n\n"
+                                        f"<strong>{issue_header}</strong></a>{file_line_suffix}\n\n"
                                         f"{issue_content}\n</summary>\n\n"
                                         f"{relevant_lines_str}\n\n</details>"
                                     )
                                 else:
                                     issue_str = (
                                         f"<a href='{reference_link}'>"
-                                        f"<strong>{issue_header}</strong></a><br>{issue_content}"
+                                        f"<strong>{issue_header}</strong></a>{file_line_suffix}<br>{issue_content}"
                                     )
                             else:
-                                issue_str = f"<strong>{issue_header}</strong><br>{issue_content}"
+                                issue_str = f"<strong>{issue_header}</strong>{file_line_suffix}<br>{issue_content}"
                         elif reference_link is not None and len(reference_link) > 0:
-                            issue_str = f"[**{issue_header}**]({reference_link})\n\n{issue_content}\n\n"
+                            issue_str = (
+                                f"[**{issue_header}**]({reference_link}){file_line_suffix}"
+                                f"\n\n{issue_content}\n\n"
+                            )
                         else:
-                            issue_str = f"**{issue_header}**\n\n{issue_content}\n\n"
+                            issue_str = f"**{issue_header}**{file_line_suffix}\n\n{issue_content}\n\n"
                         improved_code = issue.get('improved_code')
                         if isinstance(improved_code, str) and improved_code.strip():
                             fix = improved_code.rstrip()
