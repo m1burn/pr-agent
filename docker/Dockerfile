@@ -9,7 +9,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55
 # deliberate litellm bump in the lockfile.
 ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
-RUN apt-get update && apt-get install --no-install-recommends -y git curl && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Explicitly install zlib1g so apt upgrades the vulnerable version inherited from
+# the pinned Python base (CVE-2026-76844).
+RUN apt-get update && apt-get install --no-install-recommends -y git curl zlib1g && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1
