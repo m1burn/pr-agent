@@ -7716,7 +7716,7 @@ def test_json_responses_native_config_contract():
     assert providers == {
         "neosantara", "tensormesh", "parasail", "empiriolabs", "meta", "pinstripes",
         "cortecs", "prism", "sail", "coralbricks", "inferenceapis", "aiand", "openinfer",
-        "refuseless", "zerogpu",
+        "refuseless", "zerogpu", "perplexity_orchestrator",
     }
     assert providers <= {provider.value for provider in litellm.LlmProviders}
     for provider in providers:
