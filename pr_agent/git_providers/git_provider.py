@@ -1443,6 +1443,10 @@ class GitProvider(ABC):
     def get_commit_messages(self) -> str:
         return ""
 
+    def get_related_open_prs(self, ticket_keys: list[str]) -> str:
+        """Describe other open PRs for the same tickets; empty when the provider does not support it."""
+        return ""
+
     def get_pr_url(self) -> str:
         if hasattr(self, 'pr_url'):
             return self.pr_url

@@ -126,6 +126,7 @@ from pr_agent.algo.utils import (
 from pr_agent.commands.progress_comment import ChunkProgressReporter
 from pr_agent.commands.ticket_pr_compliance_check import (
     extract_and_cache_pr_tickets,
+    find_jira_tickets,
     fit_related_tickets_to_prompt_budget,
 )
 from pr_agent.config_loader import get_bot_display_name, get_settings
@@ -432,6 +433,7 @@ class PRReviewer:
         is_ai_metadata = get_settings().get("config.enable_ai_metadata", False)
         commit_messages_begin, commit_messages_end = prompt_boundary_markers("COMMIT_MESSAGES")
         commit_message_begin, commit_message_end = prompt_boundary_markers("COMMIT_MESSAGE")
+        related_open_prs_begin, related_open_prs_end = prompt_boundary_markers("RELATED_OPEN_PRS")
         self.vars = {
             "title": self.git_provider.pr.title,
             "branch": self.git_provider.get_pr_branch(),
@@ -468,6 +470,10 @@ class PRReviewer:
             ),
             "commit_messages_begin": commit_messages_begin,
             "commit_messages_end": commit_messages_end,
+            "related_open_prs": self.git_provider.get_related_open_prs(
+                find_jira_tickets(f"{self.git_provider.pr.title} {self.git_provider.get_pr_branch()}")),
+            "related_open_prs_begin": related_open_prs_begin,
+            "related_open_prs_end": related_open_prs_end,
             "commit_under_review": "",
             "commit_message_begin": commit_message_begin,
             "commit_message_end": commit_message_end,
@@ -1126,27 +1132,19 @@ class PRReviewer:
                     self._review_output_touched = True
                     self.git_provider.publish_persistent_comment(pr_review, **persistent_args)
                 elif state_result is not None:
-                    persistent_args["require_agent_authorship"] = True
-                    persistent_args["fallback_on_error"] = False
                     persistent_write_failed = True
-                    self._review_output_touched = True
-                    result = self.git_provider.publish_persistent_comment_full(
-                        pr_review, **persistent_args
+                    persistent_write_failed = not self._publish_persistent_comment_with_author_check(
+                        pr_review, persistent_args
                     )
-                    persistent_write_failed = not self._persistent_publish_succeeded(result)
                     if persistent_write_failed:
                         review_failed = True
                 elif self._publish_review_check_run(pr_review):
                     pass
                 elif self._review_comment_authorship_available():
-                    persistent_args["require_agent_authorship"] = True
-                    persistent_args["fallback_on_error"] = False
                     persistent_write_failed = True
-                    self._review_output_touched = True
-                    result = self.git_provider.publish_persistent_comment_full(
-                        pr_review, **persistent_args
+                    persistent_write_failed = not self._publish_persistent_comment_with_author_check(
+                        pr_review, persistent_args
                     )
-                    persistent_write_failed = not self._persistent_publish_succeeded(result)
                     if persistent_write_failed:
                         review_failed = True
                 elif self._persistent_review_comment_exists() is False:
@@ -1269,6 +1267,13 @@ class PRReviewer:
     @staticmethod
     def _persistent_publish_succeeded(result) -> bool:
         return result is not None and result is not False
+
+    def _publish_persistent_comment_with_author_check(self, pr_review: str, persistent_args: dict) -> bool:
+        persistent_args["require_agent_authorship"] = True
+        persistent_args["fallback_on_error"] = False
+        self._review_output_touched = True
+        result = self.git_provider.publish_persistent_comment_full(pr_review, **persistent_args)
+        return self._persistent_publish_succeeded(result)
 
     @staticmethod
     def _as_non_authoritative_review(pr_review: str) -> str:
@@ -1660,19 +1665,33 @@ class PRReviewer:
                     ai_handler=ai_handler,
                     output_token_reserve=output_token_reserve,
                 )
-            except FallbackEligibleError:
-                if not raw_prompt_vars.get("previous_findings"):
-                    raise
-                get_logger().warning(f"Earlier findings do not fit the prompt budget for {model}, omitting them")
-                self.vars, self.token_handler = fit_related_tickets_to_prompt_budget(
-                    self.git_provider.pr,
-                    dict(raw_prompt_vars, previous_findings=""),
-                    get_settings().pr_review_prompt.system,
-                    get_settings().pr_review_prompt.user,
-                    model,
-                    ai_handler=ai_handler,
-                    output_token_reserve=output_token_reserve,
-                )
+            except FallbackEligibleError as error:
+                fit_error = error
+                for variable, description in (
+                    ("related_open_prs", "Related open MRs"),
+                    ("previous_findings", "Earlier findings"),
+                ):
+                    if not raw_prompt_vars.get(variable):
+                        continue
+                    raw_prompt_vars = dict(raw_prompt_vars, **{variable: ""})
+                    get_logger().warning(
+                        f"{description} do not fit the prompt budget for {model}, omitting them"
+                    )
+                    try:
+                        self.vars, self.token_handler = fit_related_tickets_to_prompt_budget(
+                            self.git_provider.pr,
+                            raw_prompt_vars,
+                            get_settings().pr_review_prompt.system,
+                            get_settings().pr_review_prompt.user,
+                            model,
+                            ai_handler=ai_handler,
+                            output_token_reserve=output_token_reserve,
+                        )
+                        break
+                    except FallbackEligibleError as retry_error:
+                        fit_error = retry_error
+                else:
+                    raise fit_error
         chunking_enabled = (
             getattr(self, "review_engine", "classic") != "deepagents"
             and get_settings().pr_reviewer.get("enable_large_pr_chunking", False)
