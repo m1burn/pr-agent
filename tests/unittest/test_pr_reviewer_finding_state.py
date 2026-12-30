@@ -1807,6 +1807,37 @@ async def test_previous_findings_are_dropped_when_they_do_not_fit_the_model(monk
     assert reviewer._raw_prompt_vars["previous_findings"] == "[stored findings]"
 
 
+@pytest.mark.asyncio
+async def test_related_open_prs_are_dropped_before_previous_findings_when_they_do_not_fit(monkeypatch):
+    reviewer = _reviewer_for_run(MagicMock())
+    reviewer._raw_prompt_vars = {
+        "related_open_prs": "!8: Large related diff",
+        "previous_findings": "[stored findings]",
+        "related_tickets": [],
+    }
+    fitted_contexts = []
+
+    def fit(_pr, raw_vars, _system, _user, _model, **_kwargs):
+        fitted_contexts.append((raw_vars["related_open_prs"], raw_vars["previous_findings"]))
+        if raw_vars["related_open_prs"]:
+            raise FallbackEligibleError("no room")
+        return raw_vars, MagicMock()
+
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.fit_related_tickets_to_prompt_budget", fit)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.get_pr_diff", lambda *_args, **_kwargs: ("", ["app.py"]))
+
+    with pytest.raises(FallbackEligibleError, match="No PR diff"):
+        await PRReviewer._prepare_prediction(reviewer, "small-model")
+
+    assert fitted_contexts == [
+        ("!8: Large related diff", "[stored findings]"),
+        ("", "[stored findings]"),
+    ]
+    assert reviewer.vars["related_open_prs"] == ""
+    assert reviewer.vars["previous_findings"] == "[stored findings]"
+    assert reviewer._raw_prompt_vars["related_open_prs"] == "!8: Large related diff"
+
+
 def test_render_previous_findings_keeps_the_most_recent_active_finding_within_the_budget():
     state = {"findings": [
         {"state": "ACTIVE", "path": "old.py", "body": "Stale finding.", "last_seen": "2026-01-01T00:00:00Z"},

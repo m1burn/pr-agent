@@ -29,6 +29,9 @@ class FakeGitProvider:
     def get_commit_messages(self):
         return ""
 
+    def get_related_open_prs(self, ticket_keys):
+        return ""
+
     def get_pr_description(self, split_changes_walkthrough=False):
         if split_changes_walkthrough:
             return "Description", self.description_files

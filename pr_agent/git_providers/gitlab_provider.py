@@ -120,6 +120,11 @@ MAX_PR_TITLE_GITLAB_LENGTH = 255
 # 1.megabyte; exceeding it fails the whole update with HTTP 400.
 MAX_PR_DESCRIPTION_GITLAB_LENGTH = 1_048_576
 
+# Caps on the other open MRs of the same ticket that are added to the review prompt.
+MAX_RELATED_MRS = 3
+MAX_RELATED_MR_FILES = 20  # GitLab before 17.11 answers HTTP 500 above 30
+MAX_RELATED_PATCH_CHARACTERS = 1500
+
 # Keep requests small: GitLab limits multi-blob GraphQL responses to 20 MB.
 # The wall-clock budget is best-effort while Requests waits for response headers.
 _GRAPHQL_CONTENT_BATCH = 10
@@ -3475,19 +3480,24 @@ class GitLabProvider(GitProvider):
                 return target_branch
         return self._project_default_branch()
 
+    def _get_reaction_comment(self, issue_comment_id: int):
+        # lazy: the ids are already known, so fetching the project, the merge request and
+        # the note first would spend three GETs on objects the emoji endpoint does not need
+        mr = self.gl.projects.get(self.id_project, lazy=True).mergerequests.get(self.id_mr, lazy=True)
+        comment = mr.notes.get(issue_comment_id, lazy=True)
+        if not comment:
+            get_logger().warning(f"Comment with ID {issue_comment_id} not found in merge request {self.id_mr}.")
+        return comment
+
     def add_reaction(self, issue_comment_id: int, reaction: str) -> int | None:
         try:
             if not self.id_mr:
                 get_logger().warning("Cannot add a reaction: merge request ID is not set.")
                 return None
 
-            # lazy: the ids are already known, so fetching the project, the merge request and
-            # the note first would spend three GETs on objects the emoji endpoint does not need
-            mr = self.gl.projects.get(self.id_project, lazy=True).mergerequests.get(self.id_mr, lazy=True)
-            comment = mr.notes.get(issue_comment_id, lazy=True)
+            comment = self._get_reaction_comment(issue_comment_id)
 
             if not comment:
-                get_logger().warning(f"Comment with ID {issue_comment_id} not found in merge request {self.id_mr}.")
                 return None
 
             award_emoji = comment.awardemojis.create({
@@ -3504,13 +3514,9 @@ class GitLabProvider(GitProvider):
                 get_logger().warning("Cannot remove reaction: merge request ID is not set.")
                 return False
 
-            # lazy: the ids are already known, so fetching the project, the merge request and
-            # the note first would spend three GETs on objects the emoji endpoint does not need
-            mr = self.gl.projects.get(self.id_project, lazy=True).mergerequests.get(self.id_mr, lazy=True)
-            comment = mr.notes.get(issue_comment_id, lazy=True)
+            comment = self._get_reaction_comment(issue_comment_id)
 
             if not comment:
-                get_logger().warning(f"Comment with ID {issue_comment_id} not found in merge request {self.id_mr}.")
                 return False
 
             # Delete by id: that is the value `add_reaction` hands back and what
@@ -3668,6 +3674,37 @@ class GitLabProvider(GitProvider):
         if max_tokens:
             commit_messages_str = clip_tokens(commit_messages_str, max_tokens)
         return commit_messages_str
+
+    def get_related_open_prs(self, ticket_keys: list[str]) -> str:
+        """Describe other open MRs of this project with one of the ticket keys in their title, with clipped diffs."""
+        related = {}
+        try:
+            project = self.gl.projects.get(self.id_project, lazy=True)
+            for key in ticket_keys:
+                # GitLab search matches substrings, so ABC-12 also finds ABC-123.
+                exact_key = re.compile(rf"(?<![A-Z0-9]){re.escape(key)}(?![A-Z0-9])", re.IGNORECASE)
+                found = project.mergerequests.list(
+                    state="opened", search=key, per_page=20, iterator=True, **{"in": "title"})
+                for mr in found:
+                    if mr.iid == int(self.id_mr) or not exact_key.search(mr.title):
+                        continue
+                    related[mr.iid] = mr
+                    if len(related) == MAX_RELATED_MRS:
+                        break
+                if len(related) == MAX_RELATED_MRS:
+                    break
+            sections = []
+            for mr in list(related.values())[:MAX_RELATED_MRS]:
+                files = self.gl.http_list(
+                    f"/projects/{quote(str(self.id_project), safe='')}/merge_requests/{mr.iid}/diffs",
+                    per_page=MAX_RELATED_MR_FILES, get_all=False)
+                patches = [f"File: {file['new_path']}\n{(file.get('diff') or '')[:MAX_RELATED_PATCH_CHARACTERS]}"
+                           for file in files]
+                sections.append("\n".join([f"!{mr.iid}: {mr.title}", *patches]))
+            return "\n\n".join(sections)
+        except (GitlabError, RequestException, KeyError, TypeError, AttributeError) as e:
+            get_logger().warning(f"Failed to read related open merge requests, error: {e}")
+            return ""
 
     def get_pr_id(self):
         try:
