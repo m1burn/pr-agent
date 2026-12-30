@@ -398,6 +398,11 @@ push_commands = [
     "/describe",
     "/review",
 ]
+# Polling configuration for the standalone gitlab_polling server (see docs/docs/installation/gitlab.md)
+polling_interval = 30  # Seconds between poll cycles.
+polling_projects = []  # Projects to poll (`group/project`).
+polling_data_dir = "/var/lib/pr-agent-poller"  # State and lock directory.
+polling_max_comment_retries = 2  # Failed comment retry limit.
 # Configure SSL validation for GitLab. Can be either set to the path of a custom CA or disabled entirely.
 # ssl_verify = true
 # Auto-trigger commands when the bot is assigned or explicitly re-requested as a reviewer on an MR

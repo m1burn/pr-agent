@@ -63,7 +63,12 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
     # The trusted Host may disable the App-mode override, but repository files
     # must not switch authentication away from the verified installation.
     "github_app": frozenset({"override_deployment_type"}),
-    "gitlab": frozenset({"auth_type", "ssl_verify"}),
+    # The poller registers which projects the host watches and where it keeps state; repository
+    # settings must not redirect host polling or choose the paths it writes (cf. github.polling_repositories).
+    "gitlab": frozenset({
+        "auth_type", "ssl_verify",
+        "polling_interval", "polling_projects", "polling_data_dir", "polling_max_comment_retries",
+    }),
     "huggingface": frozenset({"api_base"}),
     # Jira lookups use the host's Atlassian credentials, so the reviewed repository must not
     # choose the site or account they authenticate as, or widen the project allowlist they may read.

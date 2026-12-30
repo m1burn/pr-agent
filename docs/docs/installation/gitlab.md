@@ -194,6 +194,118 @@ For all supported filters, see [Ignoring automatic commands in PRs](../usage-gui
 
 10. The webhook server runs under gunicorn with multiple worker processes. See [Sizing a self-hosted webhook server](./index.md#sizing-a-self-hosted-webhook-server) for the `GUNICORN_WORKERS` / `GUNICORN_MAX_WORKERS` knobs and memory guidance — worth reading before setting a memory limit.
 
+## Run a GitLab polling server (alternative to webhooks)
+
+If you can't expose a public webhook endpoint (for example, behind a strict
+firewall, on a private network, or in an air-gapped environment), PR-Agent can
+poll your GitLab projects instead of receiving webhook deliveries.
+
+Polling is a **separate, optional process** — the `gitlab_polling` Docker
+target — so enabling or disabling it is just starting or stopping that
+container. The webhook server needs no changes (the poller reuses its filtering
+and command logic read-only) and keeps its normal worker sizing. Both are pure
+transports to the same PRAgent core: manual comment commands and the automatic
+transitions listed below reuse the webhook's commands, reaction feedback, and
+filtering.
+
+### How polling works
+
+- Every `polling_interval` seconds (default 30), the poller lists the **open**
+  merge requests of every configured project.
+- MRs whose `updated_at` didn't change are skipped after a successful scan
+  outside GitLab's one-minute note-touch throttle. Recently updated MRs, and
+  MRs not yet scanned beyond that window, are still scanned because a comment
+  inside the window may not bump the timestamp; older idle MRs then cost no
+  note API calls.
+- New command comments (body starting with `/`, e.g. `/review`, `/describe`,
+  `/ask`) are delivered to PR-Agent exactly as if a webhook had delivered them,
+  including the eyes reaction on pickup.
+- A successfully processed comment gets a ✅ (`white_check_mark`) reaction from
+  the bot. A failed comment keeps (or regains) the 👀 requeue marker alongside any
+  configured failure reaction and is retried up to `polling_max_comment_retries`
+  times; after that it stays marked — delete the bot's 👀 reaction on the failed
+  comment to re-queue it.
+- The poller uses these reactions to skip comments already handled by a
+  webhook. Pickup is not atomic across transports, and the webhook does not
+  perform an equivalent reaction check, so don't run the webhook and poller for
+  the same project simultaneously: a concurrent pickup can run a command twice.
+- Comments are never deleted: full webhook parity, and the MR keeps its audit
+  trail.
+
+### Auto-review behavior
+
+The poller tracks every open MR's head SHA and draft flag in a per-project
+state file under `polling_data_dir`:
+
+- **First-ever poll cycle** records all currently open MRs without reviewing
+  them, so existing MRs are never reviewed retroactively.
+- **Newly seen MRs** (opened — or reopened — after that first cycle) trigger
+  `gitlab.pr_commands`, unless authored by a bot (per
+  `config.bot_user_indicators`).
+- **Push-triggered reviews** (head SHA changed between cycles) run
+  `gitlab.push_commands` only if `gitlab.handle_push_trigger = true`.
+- **Draft MRs** follow `gitlab.feedback_on_draft_pr` while draft. Flipping a
+  draft to ready triggers `gitlab.pr_commands` (or just an applicable push if
+  draft feedback was already enabled), matching the webhook's behavior.
+- **Closed MRs** are pruned from state each cycle, so reopening an MR treats it
+  as new.
+
+Reviewer-assignment commands (`gitlab.handle_reviewer_assignment`) are only
+available through webhooks; the poller does not track reviewer changes.
+
+### Configuration
+
+Add the following keys under the `[gitlab]` section of the **host
+configuration**. These keys are host-only; a reviewed repository's
+`.pr_agent.toml` cannot select polling projects, state paths, or retry policy:
+
+```toml
+[gitlab]
+# ... existing settings (url, personal_access_token, ...) ...
+
+polling_interval = 30
+polling_projects = ["my-group/my-project", "other-group/other-project"]
+polling_data_dir = "/var/lib/pr-agent-poller"
+polling_max_comment_retries = 2
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `polling_projects` | `[]` | Projects to poll, in `group/project` form. |
+| `polling_interval` | `30` | Seconds between poll cycles. |
+| `polling_data_dir` | `"/var/lib/pr-agent-poller"` | State directory. |
+| `polling_max_comment_retries` | `2` | Failed comment retry limit. |
+
+Lower `polling_interval` values increase GitLab API usage. Use a persistent
+path for `polling_data_dir` in production.
+
+### Deployment
+
+Build the `gitlab_polling` target, then run it for projects that are not
+already handled by the webhook container:
+
+```bash
+docker build . -t pr-agent:gitlab_polling --target gitlab_polling -f docker/Dockerfile
+
+docker run \
+  -e CONFIG__GIT_PROVIDER=gitlab \
+  -e GITLAB__PERSONAL_ACCESS_TOKEN=<personal_access_token> \
+  -e GITLAB__URL=https://gitlab.com \
+  -e GITLAB__POLLING_PROJECTS='["my-group/my-project"]' \
+  -e OPENAI__KEY=<your_openai_api_key> \
+  -v pr-agent-poller:/var/lib/pr-agent-poller \
+  pr-agent:gitlab_polling
+```
+
+The same `personal_access_token` used for webhook mode is reused for polling;
+the token needs permission to add award emoji. No webhook URL or secret token
+is required.
+
+Running more than one poller instance is safe: instances coordinate through a
+file lock in `polling_data_dir`, so only one is active at a time and the others
+stand by (when sharing the volume). Enabling or disabling polling is simply
+starting or stopping the container — no other component needs reconfiguring.
+
 ## Deploy as a Lambda Function
 
 Note that since AWS Lambda env vars cannot have "." in the name, you can replace each "." in an env variable with "__".<br>
