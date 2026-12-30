@@ -755,17 +755,21 @@ async def test_uninspectable_registry_entry_does_not_block_datadog_loggers(clean
 
 def test_named_batch_callback_types_match_litellm_classes():
     from litellm.integrations.custom_batch_logger import CustomBatchLogger
+    from litellm.integrations.custom_logger_v2.rust import RustLogger
 
     task_methods = {"async_send_batch", "async_send_message", "async_upload_data_to_s3"}
     assert callable(getattr(CustomBatchLogger, "flush_queue", None))
     assert inspect.iscoroutinefunction(CustomBatchLogger.flush_queue)
     assert set(_LITELLM_BATCH_CALLBACK_TYPES) <= set(litellm._known_custom_logger_compatible_callbacks)
-    for module_name, class_name in _LITELLM_BATCH_CALLBACK_TYPES.values():
+    for callback_name, (module_name, class_name) in _LITELLM_BATCH_CALLBACK_TYPES.items():
         callback_type = getattr(importlib.import_module(module_name), class_name)
         assert callback_type.__module__ == module_name
         assert callback_type.__name__ == class_name
-        assert issubclass(callback_type, CustomBatchLogger)
         assert inspect.iscoroutinefunction(callback_type.flush_queue)
+        if callback_name == "s3_v2":
+            assert issubclass(callback_type, RustLogger)
+            continue
+        assert issubclass(callback_type, CustomBatchLogger)
         implemented_tasks = {
             (parent_type.__module__, method)
             for parent_type in callback_type.__mro__
@@ -2346,7 +2350,6 @@ def test_litellm_core_task_names_match_installed_version():
 
     integration_task_methods = {
         "aws_sqs": ("async_send_batch", "async_send_message"),
-        "s3_v2": ("async_send_batch", "async_upload_data_to_s3"),
     }
     for callback_name, methods in integration_task_methods.items():
         module_name, class_name = _LITELLM_BATCH_CALLBACK_TYPES[callback_name]

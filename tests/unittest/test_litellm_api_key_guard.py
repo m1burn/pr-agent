@@ -2991,6 +2991,8 @@ async def test_openai_like_blocks_unrelated_openai_fallback(monkeypatch, fallbac
     ("opencode_go/deepseek-v4.1-flash", "OPENCODE_API_KEY"),
     ("opencode_go/deepseek-v4.1-flash", "OPENCODE_GO_API_KEY"),
     ("openrouter/model", "OPENROUTER_API_KEY"),
+    ("perplexity_orchestrator/test-model", "PERPLEXITYAI_API_KEY"),
+    ("perplexity_orchestrator/test-model", "PERPLEXITY_API_KEY"),
     ("predibase/model", "PREDIBASE_API_KEY"),
     ("replicate/model", "REPLICATE_API_TOKEN"),
     ("sambanova/model", "SAMBANOVA_API_KEY"),
@@ -3047,12 +3049,16 @@ async def test_keyless_compatible_provider_blocks_residual_global(monkeypatch):
     assert litellm.api_key == "another-request-key"
 
 
+@pytest.mark.parametrize(("model", "environment_variable"), (
+    ("groq/model", "GROQ_API_KEY"),
+    ("perplexity_orchestrator/test-model", "PERPLEXITY_API_KEY"),
+))
 @pytest.mark.asyncio
-async def test_late_native_provider_key_does_not_bypass_handler_snapshot(monkeypatch):
+async def test_late_native_provider_key_does_not_bypass_handler_snapshot(monkeypatch, model, environment_variable):
     handler = LiteLLMAIHandler()
-    monkeypatch.setenv("GROQ_API_KEY", "later-provider-key")
+    monkeypatch.setenv(environment_variable, "later-provider-key")
 
-    kwargs = await _call(handler, "groq/model")
+    kwargs = await _call(handler, model)
 
     assert kwargs["api_key"] == DUMMY_LITELLM_API_KEY
 
@@ -3108,6 +3114,7 @@ async def test_late_openai_key_does_not_bypass_openai_like_guard(monkeypatch):
     ("mistral/model", "MISTRAL_AZURE_API_KEY", "MISTRAL_API_KEY"),
     ("openrouter/model", "OPENROUTER_API_KEY", "OR_API_KEY"),
     ("perplexity/model", "PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"),
+    ("perplexity_orchestrator/test-model", "PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"),
     ("replicate/model", "REPLICATE_API_KEY", "REPLICATE_API_TOKEN"),
     ("together_ai/model", "TOGETHER_API_KEY", "TOGETHER_AI_API_KEY"),
     ("together_ai/model", "TOGETHER_AI_API_KEY", "TOGETHERAI_API_KEY"),
@@ -7716,7 +7723,7 @@ def test_json_responses_native_config_contract():
     assert providers == {
         "neosantara", "tensormesh", "parasail", "empiriolabs", "meta", "pinstripes",
         "cortecs", "prism", "sail", "coralbricks", "inferenceapis", "aiand", "openinfer",
-        "refuseless", "zerogpu",
+        "refuseless", "zerogpu", "perplexity_orchestrator",
     }
     assert providers <= {provider.value for provider in litellm.LlmProviders}
     for provider in providers:

@@ -375,7 +375,6 @@ MAX_TOKENS = {
     "openrouter/anthropic/claude-opus-4.7": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
     "openrouter/anthropic/claude-opus-4.6": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
     "openrouter/anthropic/claude-haiku-5.5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-fable-5.2": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
     "openrouter/anthropic/claude-fable-5.1": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
     "openrouter/anthropic/claude-fable-5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
     "openrouter/deepseek/deepseek-chat": 163840,  # kept pinned: absent from LiteLLM's bundled cost map

@@ -289,6 +289,7 @@ PROVIDER_API_KEY_ENV_VARS = {
     "openrouter": ("OPENROUTER_API_KEY", "OR_API_KEY"),
     "ovhcloud": ("OVHCLOUD_API_KEY",),
     "perplexity": ("PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"),
+    "perplexity_orchestrator": ("PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"),
     "predibase": ("PREDIBASE_API_KEY",),
     "ragflow": ("RAGFLOW_API_KEY",),
     "replicate": ("REPLICATE_API_KEY", "REPLICATE_API_TOKEN"),

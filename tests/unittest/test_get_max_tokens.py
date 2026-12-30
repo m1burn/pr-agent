@@ -657,7 +657,7 @@ class TestGetMaxTokens:
             for name in (
                 "sonnet-5", "sonnet-5.5", "sonnet-4.6", "sonnet-4.5",
                 "opus-5.5", "opus-5", "opus-4.8", "opus-4.7", "opus-4.6",
-                "haiku-5.5", "fable-5.2", "fable-5.1", "fable-5",
+                "haiku-5.5", "fable-5.1", "fable-5",
             )
         ],
     ])
