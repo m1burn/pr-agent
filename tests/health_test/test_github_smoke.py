@@ -2,11 +2,11 @@ import asyncio
 import copy
 import os
 
-from starlette_context import context, request_cycle_context
+from starlette_context import context
 
 from pr_agent.agent.pr_agent import PRAgent
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.config_loader import get_settings, global_settings
+from pr_agent.config_loader import get_settings, global_settings, safe_request_cycle_context
 
 # The default target is linked to #2934, so the smoke run
 # exercises the ticket extraction path against live data. Override with
@@ -107,7 +107,7 @@ async def _run_smoke() -> None:
 
 def test_github_describe_smoke():
     global_settings.get("config")  # force the lazy load before copying settings
-    with request_cycle_context({}):
+    with safe_request_cycle_context({}):
         context['settings'] = copy.deepcopy(global_settings)
         asyncio.run(_run_smoke())
 
