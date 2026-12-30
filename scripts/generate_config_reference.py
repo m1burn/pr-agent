@@ -83,6 +83,7 @@ SECTION_DOCS = {
         "../usage-guide/configuration_options.md#global-configuration-file",
     ),
     "pr_reviewer": ("Review", "../commands/review.md#configuration-options"),
+    "deepagents": ("Deepagents review engine", "../commands/review.md#review-engines"),
     "pr_description": ("Describe", "../commands/describe.md#configuration-options"),
     "pr_questions": ("Ask", "../commands/ask.md#configuration-options"),
     "pr_code_suggestions": (
@@ -318,7 +319,6 @@ def render_page(sections: list) -> str:
                 rendered_notes.add((section["name"], key["key"]))
         if table_open:
             out.append("")
-        out.append("")
 
     missing = [
         f"[{name}] {key}" for name, keys in NOTES_AFTER_KEY.items() for key in keys if (name, key) not in rendered_notes

@@ -78,6 +78,83 @@ extra_instructions = "..."
 - The `pr_commands` lists commands that will be executed automatically when a PR is opened.
 - The `[pr_reviewer]` section contains the configurations for the `review` command you want to edit (if any).
 
+## Review engines
+
+`/review` uses the classic engine by default. Operators can select the
+read-only deepagents engine in **host configuration only**:
+
+```toml
+[pr_reviewer]
+review_engine = "deepagents"
+```
+
+Install its optional dependencies with `pip install "pr-agent[deepagents]"`, or
+`uv sync --extra deepagents` for a source checkout. The accepted values are
+`classic` and `deepagents`. Repository `.pr_agent.toml` files, per-directory
+settings, and `/review --pr_reviewer.review_engine=...` comment arguments
+cannot change the engine. There is no separate agentic review command or
+comment.
+
+On GitHub, GitLab, and Azure DevOps, deepagents fetches the source and target
+branches (including a fork's source repository) into a temporary **bare**
+repository. It computes the diff from the branches' merge base to the source
+revision locally, without checking out a working tree or fetching the
+provider's PR/MR diff. Credentials are removed from Git URLs and passed only to
+the fetch subprocess through its environment. Temporary Git metadata is deleted
+when the review finishes or fails. The agent can list changed files, list tracked
+paths without reading blobs, search repository text server-side (GitLab and Azure
+DevOps), and read UTF-8 files at fixed source and target revisions. Search results
+are verified against the fetched revision before being returned. Azure DevOps Code
+Search does not support forked repositories; the search tool reports that limitation
+so the agent can use list/read tools instead. It has no write, edit, delete, checkout,
+shell, push, or delegation tool.
+
+A deepagent invocation reviews the complete source-to-target merge request in
+one pass. `per_commit_review`, incremental (`-i`), and large-PR chunking do not
+change it into a per-commit or multi-chunk review. The normal diff coverage and
+token-limit behavior still applies. Model selection and `fallback_models` use
+the existing model chain; a failed model attempt can retry the whole agent pass
+with the next configured model, but never falls back to the classic engine.
+
+The resulting YAML enters the ordinary `/review` path, so the persistent review
+comment, labels, inline findings, finding-state updates, external sinks, JSON
+output, and failure notices are the same as for classic. A local-diff or agent
+failure records a failed review and uses the normal review failure notice.
+
+### MCP tools
+
+Deepagents can load host-only MCP servers for external documentation and web
+research. The default deployment configures Context7 and Tavily:
+
+```toml
+[deepagents.mcp_servers.context7]
+transport = "streamable_http"
+url = "https://mcp.context7.com/mcp"
+
+[deepagents.mcp_servers.tavily]
+transport = "streamable_http"
+url = "https://mcp.tavily.com/mcp/"
+api_key_env = "TAVILY__API_KEY"
+api_key_query_param = "tavilyApiKey"
+```
+
+`api_key_env` names the environment variable holding the secret; the key is
+appended as `api_key_query_param` or sent as `api_key_header`, never written to
+the configuration. `DEEPAGENTS__MCP_SERVERS` also accepts the same mapping as a
+JSON object, which is how the deployed bot injects these values. The Tavily key
+is **required** and loaded from Key Vault secret `tavily-api-key` at container
+startup; a missing or empty secret stops startup.
+
+Discovery is attempted once per review with a 15-second limit per server.
+Network or discovery failures are logged and that server is skipped, so a docs
+or web outage does not fail the review. A missing key for a configured API-key
+server is a configuration error, not a skipped server. Context7 provides
+`resolve-library-id`/`query-docs`; Tavily provides search, extract, crawl, map
+and research tools. Repository README, source code, documentation and web
+output are all treated as untrusted input. Keep endpoints and credentials in
+host configuration, never in a reviewed repository, and expose only read-only
+MCP tools.
+
 ## Configuration options
 
 The descriptions below explain each option's behavior. See the relevant sections in
@@ -86,6 +163,9 @@ for the authoritative default values.
 
 <details open>
 <summary>General options</summary>
+
+The host-only `review_engine` setting selects the
+[review engine](#review-engines).
 
 <table>
   <tr>

@@ -29,6 +29,9 @@ REPO_OVERRIDABLE_KEYS_BY_HOST_SECTION = {
     "prompt_fragments": frozenset(),
     "bedrock": frozenset(),
     "custom_labels": frozenset(),
+    # MCP endpoints, transports and credentials are operator-controlled. The section is reserved for future
+    # read-only knowledge sources and must never be selected by the reviewed repository.
+    "deepagents": frozenset(),
 }
 
 _CONNECTION_KEY_SUFFIXES = ("url", "base_url", "endpoint", "org", "key", "token", "secret")
@@ -94,8 +97,8 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
     # Verdict bounds and sensitive-path patterns must come from host configuration: repo files
     # must not weaken the checks that gate a no_concerns_found recommendation.
     "pr_reviewer": frozenset({
-        "extra_risky_shapes", "max_changed_lines", "publish_error_details", "require_artifact_findings",
-        "sensitive_paths", "structural_reach_input_file",
+        "extra_risky_shapes", "max_changed_lines", "max_total_review_seconds", "publish_error_details",
+        "require_artifact_findings", "review_engine", "sensitive_paths", "structural_reach_input_file",
     }),
     # List the sibling repositories whose files and GitHub tickets a consuming repo
     # (or a comment command) may select into model context. A repo's .pr_agent.toml alone must
@@ -241,9 +244,11 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "max_changed_lines",
         "max_commits_per_review",
         "max_number_of_calls",
+        "max_total_review_seconds",
         "per_commit_review",
         "publish_merge_recommendation_status",
         "require_artifact_findings",
+        "review_engine",
         "sensitive_paths",
         "structural_reach_input_file",
     }),
@@ -272,6 +277,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
 PER_DIRECTORY_HOST_ONLY_KEYS_BY_SECTION = {
     "pr_reviewer": frozenset({
         "enable_large_pr_chunking", "max_number_of_calls", "per_commit_review", "max_commits_per_review",
+        "max_total_review_seconds", "review_engine",
         "inline_key_issues", "enable_review_labels_security",
         "enable_review_labels_effort", "require_estimate_effort_to_review",
         "require_security_review", "require_ticket_analysis_review", "max_previous_findings_chars",

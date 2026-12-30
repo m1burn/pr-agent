@@ -154,16 +154,17 @@ def test_missing_position_ref_does_not_prevent_read_only_analysis(provider_facto
 
 @pytest.mark.parametrize("changed_ref", ["head_sha", "base_sha", "start_sha"])
 @pytest.mark.parametrize("count", ["1", None], ids=["cached", "uncached"])
-def test_suggestions_reject_a_changed_version_after_analysis(provider_factory, monkeypatch, changed_ref, count):
+def test_suggestions_validate_changed_version_after_analysis(provider_factory, monkeypatch, changed_ref, count):
     provider, transport = provider_factory([(200, [_change("a.py")], {})] * 2, count=count)
     provider.get_diff_files()
     newer = _metadata(count=count, **{changed_ref: "newer-ref"})
     transport.metadata = newer
     suggestions = _prepare_suggestion_publication(provider, monkeypatch, newer["diff_refs"])
 
-    assert provider.publish_code_suggestions(suggestions) is False
+    target_head_only = changed_ref == "start_sha"
+    assert provider.publish_code_suggestions(suggestions) is target_head_only
 
-    provider.mr.discussions.create.assert_not_called()
+    assert provider.mr.discussions.create.called is target_head_only
     assert len(transport.diff_requests) == 1
 
 

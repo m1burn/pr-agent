@@ -41,7 +41,8 @@ def test_provider_sdks_are_not_base_dependencies_and_all_is_complete():
     }
 
     assert base_dependencies.isdisjoint(integration_requirements)
-    assert extras["all"] == [f"pr-agent[{','.join(INTEGRATION_EXTRAS)}]"]
+    docker_extras = (*INTEGRATION_EXTRAS, "deepagents")
+    assert extras["all"] == [f"pr-agent[{','.join(docker_extras)}]"]
 
 
 def test_docker_syncs_keep_the_full_integration_set():

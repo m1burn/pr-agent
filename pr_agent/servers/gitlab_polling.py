@@ -35,6 +35,7 @@ import signal
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
@@ -51,6 +52,7 @@ from pr_agent.algo.run_details import command_failed, init_run_details
 from pr_agent.algo.setting_utils import _as_bool_setting, _as_ssl_verify_setting, normalize_setting_list
 from pr_agent.config_loader import get_settings, global_settings, safe_request_cycle_context
 from pr_agent.git_providers import get_git_provider_with_context
+from pr_agent.git_providers.git_provider import DEFAULT_START_REACTION, get_reaction_setting
 from pr_agent.git_providers.request_timeout import get_http_request_timeout, refresh_session_request_timeout
 from pr_agent.git_providers.utils import apply_host_settings, apply_repo_settings
 from pr_agent.log import LoggingFormat, get_logger, setup_logger
@@ -78,6 +80,7 @@ setup_logger(fmt=LoggingFormat.JSON, level=get_settings().get("CONFIG.LOG_LEVEL"
 _EYES_EMOJI = "eyes"  # added by PR-Agent itself when a command starts (notify callback)
 _DONE_EMOJI = "white_check_mark"  # added by the poller after successful processing
 _NOTES_PAGE_SIZE = 100
+_RETRY_WITHOUT_EYES = -1  # Exhausted and never acknowledged; distinct from an exhausted, marked failure.
 _GITLAB_NOTE_TOUCH_THROTTLE = timedelta(minutes=1)
 
 # The state dir may live on a network mount (the App Service /home share), where a
@@ -150,6 +153,7 @@ def _not_after_now(value: datetime | None, current: datetime) -> datetime:
 
 
 def _project_slug(project_path: str) -> str:
+    # Keep slashes distinct from literal underscores so different projects cannot share state.
     return quote(project_path, safe="")
 
 
@@ -299,8 +303,8 @@ def _build_mr_payload(mr, project_path: str, sha: str | None) -> dict:
     }
 
 
-def _ask_line_body(body: str, note, mr_url: str = ""):
-    """Rewrite a DiffNote /ask via the webhook's file and line question handlers."""
+def _ask_diff_body(body: str, note, mr_url: str) -> list[str] | str:
+    """Rewrite a DiffNote /ask through the webhook's whole-file and line handlers."""
     probe = {"object_attributes": {
         "id": getattr(note, "id", None),
         "url": getattr(note, "url", None),
@@ -314,19 +318,16 @@ def _ask_line_body(body: str, note, mr_url: str = ""):
 # Pure decision helpers (unit-tested without any GitLab objects)
 # ---------------------------------------------------------------------------
 
-def _decide_mr_event(prev: dict | None, entry: dict, *, initialized: bool) -> str | None:
+def _decide_mr_event(prev: dict | None, entry: dict, *, bot: bool = False,
+                     initialized: bool) -> str | None:
     """Map an MR's state transition to an event kind.
 
-    Pure: returns one of "open", "push", "draft_ready" or None. ``entry`` is
-    the state the caller persists for the MR regardless of the decision, so a
-    skipped MR is never re-evaluated every cycle.
-
-    - First-ever poll cycle (not initialized): record everything, fire nothing.
-    - Newly seen MR (including reopened ones): "open", unless no SHA is available.
-      A missing SHA leaves that opening pending until the SHA can be resolved.
-    - Was draft, now ready: "draft_ready".
-    - Head SHA changed: "push".
+    New MRs open only when initialized and a SHA is available. A missing SHA leaves
+    the opening pending. Draft-to-ready and head-SHA transitions map to their event
+    kinds; bot-authored MRs never fire when ``bot`` is supplied by the caller.
     """
+    if bot:
+        return None
     if prev is None:
         if not initialized or not entry["sha"]:
             return None
@@ -342,24 +343,26 @@ def _decide_mr_event(prev: dict | None, entry: dict, *, initialized: bool) -> st
 
 
 def _should_deliver_note(body: str, created_at: datetime | None, own_emojis: set,
-                         cursor: datetime, retries_left: int | None) -> bool:
-    """Decide whether a comment should be (re-)delivered to the agent.
+                         cursor: datetime, retries_left: int | None, tracked: bool = False) -> bool:
+    """Decide whether a comment is new, retryable, or manually re-queued.
 
-    Only ``/``-prefixed comments created at or after the cursor qualify, unless
-    they still have retry budget. ``None`` means the comment has not failed
-    before, which is distinct from an exhausted zero budget for comments that
-    never received an ``eyes`` marker. A comment carrying our
-    ``white_check_mark`` was processed; one carrying only ``eyes`` is retried
-    only while it has retry budget.
+    New comments meet the cursor; tracked retries can be older. ``None`` means no
+    previous failure, while zero denotes an exhausted budget and -1 an exhausted,
+    unacknowledged one. A white check mark is complete; eyes permits retries only
+    with budget remaining.
     """
-    if not body or not body.strip().startswith("/"):
-        return False
-    if created_at is None or (created_at < cursor and not retries_left):
+    if not body or not body.strip().startswith("/") or created_at is None:
         return False
     if _DONE_EMOJI in own_emojis:
         return False
+    if retries_left == _RETRY_WITHOUT_EYES and _EYES_EMOJI not in own_emojis:
+        return False
     if _EYES_EMOJI in own_emojis:
         return bool(retries_left and retries_left > 0)
+    if tracked:
+        return True
+    if created_at < cursor and not retries_left:
+        return False
     return retries_left is None or retries_left > 0
 
 
@@ -541,14 +544,14 @@ async def _dispatch_mr_event(kind: str, mr, project_path: str, sha: str | None,
             await _perform_mr_commands("pr_commands", url, log_context, data)
 
 
-async def _dispatch_command_comment(mr, note, project_path: str) -> bool | None:
-    """Run one command comment; return success/failure, or None for a policy or unknown-command skip.
+@dataclass(frozen=True)
+class _CommandResult:
+    success: bool | None
+    eyes_added: bool = False
 
-    Mirrors the webhook server's note branch: the comment-id binding for
-    /review and /improve, the DiffNote /ask -> /ask_line rewrite, the
-    eyes-reaction notify callback, and the honest success verdict (a tool
-    that failed internally must not tick the comment).
-    """
+
+async def _dispatch_command_comment(mr, note, project_path: str) -> _CommandResult:
+    """Return command success (None when skipped) and whether its 'eyes' start reaction was added."""
     url = getattr(mr, "web_url", "") or ""
     body = getattr(note, "body", "") or ""
     note_type = getattr(note, "type", None)
@@ -562,49 +565,40 @@ async def _dispatch_command_comment(mr, note, project_path: str) -> bool | None:
     sender = author.get("username", "unknown") if isinstance(author, dict) else "unknown"
     with safe_request_cycle_context({"settings": copy.deepcopy(global_settings)}):
         if note_type == "DiffNote" and is_ask_command_comment(body):
-            body = _ask_line_body(body, note, url)
+            body = _ask_diff_body(body, note, url)
         log_context = {"server_type": "gitlab_poller", "project": project_path,
                        "action": body, "event": "comment", "api_url": url, "sender": sender}
         await asyncio.to_thread(apply_host_settings)
-        # Apply author exclusions only after loading the current external Host source.
         if _is_bot(note):
-            return None
+            return _CommandResult(None)
         provider = await asyncio.to_thread(get_git_provider_with_context, pr_url=url)
-        # to_thread mutations stay in its copied context; cache the actor-bound provider for PRAgent.
         context["git_provider"] = {url: provider}
-        # Comment commands can pass arbitrary arguments, so sibling-repo context is
-        # authorized against the commenter (the command actor), same as the webhook.
         if isinstance(sender_id, int) and sender_id and hasattr(provider, "set_command_actor"):
             provider.set_command_actor(sender_id)
         with get_logger().contextualize(**log_context):
-            # A fresh collector, so the verdict below can only come from this command.
             init_run_details()
             dispatched = False
+            eyes_added = False
 
             def notify_start_reaction():
-                # As in the webhook, notify is the authoritative signal that PR-Agent
-                # accepted a known command with valid arguments.
-                nonlocal dispatched
+                nonlocal dispatched, eyes_added
                 dispatched = True
-                provider.add_eyes_reaction(note.id)
+                reaction_id = provider.add_eyes_reaction(note.id)
+                eyes_added = reaction_id is not None and get_reaction_setting(
+                    "reaction_on_start", DEFAULT_START_REACTION
+                ) == _EYES_EMOJI
 
             result = await PRAgent().handle_request(url, body, notify=notify_start_reaction)
-            # `propagate_tool_errors` is off, so a tool that failed internally still
-            # returns normally; reading that as success would tick a comment whose
-            # command never produced output.
-            if result is RequestOutcome.SKIPPED:
-                return None
+            if result is RequestOutcome.SKIPPED or (not dispatched and resolve_command(command) is None):
+                return _CommandResult(None, eyes_added)
             if not dispatched:
-                # A known command that failed during setup never reached pickup. Preserve its retry
-                # budget; an unknown command has nothing useful to retry.
-                return False if resolve_command(command) else None
+                return _CommandResult(False, eyes_added)
             succeeded = bool(result) and not command_failed()
             try:
                 await asyncio.to_thread(provider.react_to_outcome, note.id, succeeded)
             except Exception as e:
-                # Outcome reactions are best-effort; the command has already completed.
                 get_logger().warning(f"Failed to add outcome reaction to note {note.id}: {e}")
-            return succeeded
+            return _CommandResult(succeeded, eyes_added)
 
 
 async def _revoke_stale_approval(mr, project_path: str, prev: dict, sha: str | None) -> None:
@@ -632,6 +626,8 @@ async def _revoke_stale_approval(mr, project_path: str, prev: dict, sha: str | N
 async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
                         retry_budget: dict, max_retries: int, now=None) -> None:
     """Run one poll cycle for a single project."""
+    max_retries = max(0, max_retries)
+
     def cycle_now() -> datetime:
         if now is not None:
             return now() or _now_utc()
@@ -712,6 +708,7 @@ async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
             policy_skips.discard(retry_id)
 
     new_mrs_state = {}
+    defer_notes_cursor = False
     unvisited_mrs_state = {
         str(mr.iid): mrs_state[str(mr.iid)] for mr in open_mrs
         if isinstance(mrs_state.get(str(mr.iid)), dict)
@@ -759,6 +756,11 @@ async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
             except Exception as e:
                 get_logger().exception(f"Failed to revoke stale approval for MR {mr.web_url}: {e}")
         kind = _decide_mr_event(prev, entry, initialized=initialized)
+        if prev is None and initialized and not entry["sha"]:
+            # This MR is not scanned below. Keep its unseen commands inside the next cycle's cursor window.
+            defer_notes_cursor = True
+            unvisited_mrs_state.pop(iid, None)
+            continue
         event_completed = False
         if kind:
             prev_sha = (prev or {}).get("sha")
@@ -780,12 +782,16 @@ async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
     if not initialized:
         get_logger().info(f"First poll cycle for '{project_path}': recorded {len(new_mrs_state)} "
                           f"open MRs without triggering reviews")
+    if defer_notes_cursor:
+        new_cursor = cycle_cursor
     _persist()
 
     # --- Comment pass: deliver new command comments ---
     notes_scan_failed = False
     for mr in open_mrs:
         iid = str(mr.iid)
+        if initialized and iid not in new_mrs_state and iid not in unvisited_mrs_state:
+            continue
         prev = mrs_state.get(iid) or {}
         prev_notes_updated = _parse_ts(prev.get("notes_updated_at"))
         saved_notes_scanned = _parse_ts(prev.get("notes_scanned_at"))
@@ -860,7 +866,8 @@ async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
             # comments forever.
             manually_requeued = (tracked_retry and retry_budget[retry_id] <= 0
                                  and retry_eyes.get(retry_id) is True and not eyes_present)
-            if (tracked_retry and retry_budget[retry_id] <= 0 and not eyes_present
+            if (tracked_retry and retry_budget[retry_id] <= 0
+                    and retry_budget[retry_id] != _RETRY_WITHOUT_EYES and not eyes_present
                     and not manually_requeued and retry_eyes.get(retry_id) is not True):
                 # Recover when the post-failure marker read or write failed. A marker seen before
                 # this scan and removed by an operator takes the manual-requeue path above instead.
@@ -908,10 +915,13 @@ async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
             # resume with its remaining budget instead of looking like a foreign handled comment.
             _persist(advance_notes_cursor=False)
             try:
-                success = await _dispatch_command_comment(mr, note, project_path)
+                result = await _dispatch_command_comment(mr, note, project_path)
             except Exception as e:
                 get_logger().exception(f"Failed to dispatch command comment {note.id} on MR {mr.web_url}: {e}")
-                success = False
+                result = _CommandResult(False)
+            if not isinstance(result, _CommandResult):
+                result = _CommandResult(result)
+            success = result.success
             retry_in_flight.discard(retry_id)
             if success is None:
                 # No reaction or retry records this outcome. Persist it separately so
@@ -939,7 +949,10 @@ async def _poll_project(gl, project_path: str, data_dir: str, our_user_id,
                 else:
                     retry_eyes[retry_id] = _EYES_EMOJI in failure_emojis
                     if not retry_eyes[retry_id]:
-                        retry_eyes[retry_id] = await asyncio.to_thread(_add_award, note, _EYES_EMOJI)
+                        if retry_budget[retry_id] != _RETRY_WITHOUT_EYES:
+                            retry_eyes[retry_id] = await asyncio.to_thread(_add_award, note, _EYES_EMOJI)
+                        if retry_budget[retry_id] == 0 and not result.eyes_added and not retry_eyes[retry_id]:
+                            retry_budget[retry_id] = _RETRY_WITHOUT_EYES
                 # Preserve the remaining budget before another command can be interrupted. This
                 # partial scan must not advance either cursor past candidates not dispatched yet.
                 _persist(advance_notes_cursor=False)
@@ -1055,7 +1068,7 @@ def start_health_server(host: str = "0.0.0.0", port: int | None = None) -> None:
     Provides GET / -> 200 OK {"status": "ok"} for health checks. The poller
     has no HTTP surface of its own.
     """
-    port = port if port is not None else int(os.environ.get("PORT", "3000"))
+    port = port if port is not None else int(os.environ.get("PORT") or 3000)
     config = uvicorn.Config(_health_app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(config)
     threading.Thread(target=server.run, daemon=True).start()

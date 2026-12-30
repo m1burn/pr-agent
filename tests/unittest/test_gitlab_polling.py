@@ -9,10 +9,11 @@ import errno
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from pr_agent.servers import gitlab_polling
+from pr_agent.servers import gitlab_polling as gp
 
 
 @pytest.fixture
@@ -25,7 +26,7 @@ def sleep_calls(monkeypatch):
 def test_save_json_state_roundtrips_and_leaves_no_tmp(tmp_path):
     state_file = tmp_path / "project.state.json"
 
-    gitlab_polling._save_json_state(str(state_file), {"a": 1, "mrs": {"3": {"sha": "x"}}})
+    gp._save_json_state(str(state_file), {"a": 1, "mrs": {"3": {"sha": "x"}}})
 
     assert json.loads(state_file.read_text(encoding="utf-8")) == {"a": 1, "mrs": {"3": {"sha": "x"}}}
     assert list(tmp_path.iterdir()) == [state_file]
@@ -44,12 +45,12 @@ def test_save_json_state_retries_transient_rename_failures(sleep_calls, tmp_path
 
     monkeypatch.setattr(os, "replace", flaky_replace)
 
-    gitlab_polling._save_json_state(str(state_file), {"ok": True})
+    gp._save_json_state(str(state_file), {"ok": True})
 
     assert json.loads(state_file.read_text(encoding="utf-8")) == {"ok": True}
     assert len(attempts) == 3
     assert len(set(attempts)) == 3  # a fresh unique tmp name per attempt
-    assert sleep_calls == [gitlab_polling._SAVE_RETRY_BACKOFF_SECS, gitlab_polling._SAVE_RETRY_BACKOFF_SECS * 2]
+    assert sleep_calls == [gp._SAVE_RETRY_BACKOFF_SECS, gp._SAVE_RETRY_BACKOFF_SECS * 2]
     assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
 
 
@@ -67,7 +68,7 @@ def test_save_json_state_retries_retryable_errnos(sleep_calls, tmp_path, monkeyp
 
     monkeypatch.setattr(os, "replace", flaky_replace)
 
-    gitlab_polling._save_json_state(str(state_file), {"ok": True})
+    gp._save_json_state(str(state_file), {"ok": True})
 
     assert json.loads(state_file.read_text(encoding="utf-8")) == {"ok": True}
     assert len(calls) == 2
@@ -85,10 +86,10 @@ def test_save_json_state_gives_up_after_final_retry(sleep_calls, tmp_path, monke
     monkeypatch.setattr(os, "replace", always_fail)
 
     with pytest.raises(FileNotFoundError):
-        gitlab_polling._save_json_state(str(tmp_path / "project.state.json"), {"k": 1})
+        gp._save_json_state(str(tmp_path / "project.state.json"), {"k": 1})
 
-    assert len(calls) == gitlab_polling._SAVE_RETRY_ATTEMPTS
-    assert sleep_calls == [gitlab_polling._SAVE_RETRY_BACKOFF_SECS, gitlab_polling._SAVE_RETRY_BACKOFF_SECS * 2]
+    assert len(calls) == gp._SAVE_RETRY_ATTEMPTS
+    assert sleep_calls == [gp._SAVE_RETRY_BACKOFF_SECS, gp._SAVE_RETRY_BACKOFF_SECS * 2]
     assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
 
 
@@ -102,7 +103,7 @@ def test_save_json_state_non_retryable_errno_fails_fast(sleep_calls, tmp_path, m
     monkeypatch.setattr(os, "replace", io_error)
 
     with pytest.raises(OSError) as excinfo:
-        gitlab_polling._save_json_state(str(tmp_path / "project.state.json"), {"k": 1})
+        gp._save_json_state(str(tmp_path / "project.state.json"), {"k": 1})
 
     assert excinfo.value.errno == errno.EIO
     assert len(calls) == 1
@@ -123,8 +124,22 @@ def test_save_json_state_retries_when_tmp_create_fails(sleep_calls, tmp_path, mo
 
     monkeypatch.setattr("builtins.open", flaky_open)
 
-    gitlab_polling._save_json_state(str(state_file), {"ok": True})
+    gp._save_json_state(str(state_file), {"ok": True})
 
     assert json.loads(state_file.read_text(encoding="utf-8")) == {"ok": True}
     assert len(calls) == 1
     assert len(sleep_calls) == 1
+
+
+@pytest.mark.parametrize("port, expected", [("", 3000), (None, 3000), ("4000", 4000)])
+def test_health_server_uses_port_or_default(monkeypatch, port, expected):
+    captured = {}
+    monkeypatch.delenv("PORT", raising=False)
+    if port is not None:
+        monkeypatch.setenv("PORT", port)
+    monkeypatch.setattr(gp.uvicorn, "Config", lambda _app, host, port, log_level: captured.update(port=port))
+    monkeypatch.setattr(gp.uvicorn, "Server", lambda _config: SimpleNamespace(run=lambda: None))
+
+    gp.start_health_server()
+
+    assert captured["port"] == expected

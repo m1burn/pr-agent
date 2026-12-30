@@ -69,6 +69,7 @@ from .git_provider import (
     GitProvider,
     IncompletePullRequestFilesError,
     IncrementalPR,
+    LocalReviewBranches,
     PRCommit,
     cache_languages,
     commit_patch_fingerprint,
@@ -1950,6 +1951,28 @@ class GithubProvider(GitProvider):
         languages = self._get_repo().get_languages()
         return languages
 
+    def get_local_review_branches(self) -> LocalReviewBranches:
+        self.pr = self._get_pr_retrying_transient_errors()
+        # Inline reviews and file-level comments are anchored to this commit object.
+        if getattr(getattr(self, "last_commit_id", None), "sha", None) != self.pr.head.sha:
+            self.pr_commits, self.last_commit_id = self._read_pr_commits(self.pr)
+        head_repo = getattr(self.pr.head, "repo", None)
+        base_repo = getattr(self.pr.base, "repo", None) or self._get_repo()
+        # base.sha can trail target-only pushes; validate the same live ref we fetch.
+        target_head = base_repo.get_branch(self.pr.base.ref)
+        return LocalReviewBranches(
+            source_repository_url=(
+                getattr(head_repo, "clone_url", None) or self.get_git_repo_url(self.pr_url)
+            ),
+            source_branch=self.pr.head.ref,
+            target_repository_url=(
+                getattr(base_repo, "clone_url", None) or self.get_git_repo_url(self.pr_url)
+            ),
+            target_branch=self.pr.base.ref,
+            expected_source_sha=self.pr.head.sha,
+            expected_target_sha=target_head.commit.sha,
+        )
+
     def get_pr_branch(self):
         return self.pr.head.ref
 
@@ -2823,6 +2846,15 @@ class GithubProvider(GitProvider):
         straight away, since `revoke_auto_approval` would never find it again.
         """
         reviewed_head_sha, reviewed_base_sha = (self._pr_revision_loaded or (None, None))[:2]
+
+        def target_changed(pr) -> bool:
+            if getattr(self, "_approval_verify_live_target", False):
+                # A PR's base.sha can remain at the last source push on target-only updates.
+                base_repo = policy_value(pr, "base", "repo") or self._get_repo()
+                base_ref = policy_value(pr, "base", "ref")
+                return not base_ref or base_repo.get_branch(base_ref).commit.sha != reviewed_base_sha
+            return policy_value(pr, "base", "sha") != reviewed_base_sha
+
         try:
             current_pr = self._get_pr()
             current_head_sha = policy_value(current_pr, "head", "sha")
@@ -2835,8 +2867,8 @@ class GithubProvider(GitProvider):
             if not reviewed_head_sha:
                 return False
             # A retarget changes the reviewed diff without moving the head.
-            if not reviewed_base_sha or policy_value(current_pr, "base", "sha") != reviewed_base_sha:
-                get_logger().info("Skipping auto-approve: the PR base changed after it was read")
+            if not reviewed_base_sha or target_changed(current_pr):
+                get_logger().info("Skipping auto-approve: the PR target changed after it was read")
                 return False
             marker = render_hidden_marker(PRApprovalIdentity.AUTO.value, self)
             res = self.pr.create_review(
@@ -2861,8 +2893,7 @@ class GithubProvider(GitProvider):
             # approval existed, so check again and withdraw it if the PR moved.
             try:
                 moved_pr = self._get_pr()
-                moved = (policy_value(moved_pr, "head", "sha") != reviewed_head_sha
-                         or policy_value(moved_pr, "base", "sha") != reviewed_base_sha)
+                moved = policy_value(moved_pr, "head", "sha") != reviewed_head_sha or target_changed(moved_pr)
             except (GithubException, RequestException) as e:
                 get_logger().warning(f"Cannot confirm the PR did not move during approval: {e}")
                 moved = True

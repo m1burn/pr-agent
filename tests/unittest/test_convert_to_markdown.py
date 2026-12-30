@@ -352,6 +352,7 @@ class TestConvertToMarkdown:
         assert output.index('The function is too long.') < output.index(fix_block)
         assert ('<details><summary>Suggested fix</summary>' in output) is gfm
         assert ('**Suggested fix**' in output) is not gfm
+        assert ('<em>src/utils.py:30-50</em>' in output) is gfm
 
     @pytest.mark.parametrize("gfm,expected", [
         (True, "<strong>Code Smell</strong><br>The function is too long.\n\n"),

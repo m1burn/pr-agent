@@ -160,7 +160,6 @@ See [Configuration options](../usage-guide/configuration_options.md#global-confi
 | `branch_issue_regex` | "" | Optional: custom regex with one or more capturing groups for the issue number (validated at runtime); only the first group is used. If the regex has no capturing group, the default pattern is used; if it does not compile, no branch tickets are extracted. If empty, uses default pattern: first 1-6 digits at start of branch or after a slash, followed by hyphen or end (e.g. feature/1-test, 123-fix), skipping date prefixes such as release/2026-11-15. GitHub only; other providers planned for later. |
 | `description_issue_regex` | "" | Configure a regex replacing bare #N references, with exactly one capturing group for an ASCII issue number. Leave empty for default matching (up to six digits); fall back with a warning on invalid patterns. Set the custom digit limit in the pattern; use only integer-parseable captures. Keep full URLs and owner/repo#N references. Use TOML literal quotes to preserve backslashes, e.g. description_issue_regex = '(?i)(?:fixes\|closes\|resolves)\s+#(\d+)' |
 
-
 ## `[pr_reviewer]` — /review {#pr_reviewer-review}
 
 See [Review](../commands/review.md#configuration-options).
@@ -193,6 +192,8 @@ See [Review](../commands/review.md#configuration-options).
 
 | Key | Default | Description |
 | --- | --- | --- |
+| `review_engine` | "classic" | Host-only: "classic" or "deepagents". |
+| `max_total_review_seconds` | 270 | Shared deepagents timeout; 0 disables it. |
 | `publish_output_no_suggestions` | true | Set to "false" if you only need the reviewer's remarks (not labels, not "security audit", etc.) and want to avoid noisy "No major issues detected" comments. |
 | `publish_review_failure_comment` | true | Set to false to suppress review failure comments without changing the command's failure status. |
 | `publish_error_details` | false | Publish a deterministic, sanitized failure reason in manual review comments. No AI call is used. |
@@ -236,6 +237,14 @@ it cannot verify the status-changing actor or historical defaults. Dismissed fin
 | `enable_large_pr_chunking` | false | large-diff chunking (opt-in). When the token budget leaves files out of the review, split the diff into chunks, review each chunk, and merge the per-chunk results into one review. |
 | `max_number_of_calls` | 3 | maximum number of chunk review calls, used only when enable_large_pr_chunking is true |
 
+## `[deepagents]` {#deepagents}
+
+See [Deepagents review engine](../commands/review.md#review-engines).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `recursion_limit` | 25 | Host-only LangGraph step limit. |
+| `mcp_servers` | {} | Host-only MCP servers; accepts JSON configuration. |
 
 ## `[pr_description]` — /describe {#pr_description-describe}
 
@@ -282,7 +291,6 @@ See [Describe](../commands/describe.md#configuration-options).
 | `max_ai_calls` | 4 | Not settable from a per-directory .pr_agent.toml. Caps the /describe AI calls for a large PR (one is kept for the summary). |
 | `async_ai_calls` | true | Not settable from a per-directory .pr_agent.toml. Run a large PR's /describe calls concurrently when enable_large_pr_handling is on. |
 
-
 ## `[pr_questions]` — /ask {#pr_questions-ask}
 
 See [Ask](../commands/ask.md#configuration-options).
@@ -296,7 +304,6 @@ See [Ask](../commands/ask.md#configuration-options).
 | `resolve_threads` | false | Enable to let /ask_line resolve the review thread when the LLM judges the issue addressed. Note: also resolves threads started by human reviewers. |
 | `extra_instructions` | "" |  |
 
-
 ## `[pr_code_suggestions]` — /improve {#pr_code_suggestions-improve}
 
 See [Fixes and committable suggestions](../commands/review.md#fixes-and-committable-suggestions).
@@ -307,7 +314,6 @@ See [Fixes and committable suggestions](../commands/review.md#fixes-and-committa
 | `extra_instructions` | "" |  |
 | `suggestions_heading` | "PR Code Suggestions" | Visible base heading for code-suggestion comments. Identity is tracked separately. |
 
-
 ## `[pr_add_docs]` — /add_docs {#pr_add_docs-add_docs}
 
 See [Add Docs](../commands/add_docs.md#configuration-options).
@@ -317,7 +323,6 @@ See [Add Docs](../commands/add_docs.md#configuration-options).
 | `extra_instructions` | "" |  |
 | `docs_style` | "Sphinx" | Docstring style: Google Style with Args, Returns, Attributes...etc; Numpy Style; Sphinx; PEP257; reStructuredText. See docs/docs/commands/add_docs.md. |
 | `use_repo_context` | true | Include repository instructions in /add_docs when they fit (true/false); see commands/add_docs.md. |
-
 
 ## `[pr_update_changelog]` — /update_changelog {#pr_update_changelog-update_changelog}
 
@@ -330,7 +335,6 @@ See [Update Changelog](../commands/update_changelog.md#configuration-options).
 | `extra_instructions` | "" |  |
 | `add_pr_link` | true |  |
 | `skip_ci_on_push` | true |  |
-
 
 ## `[pr_config]` — /config {#pr_config-config}
 
@@ -351,7 +355,6 @@ See [Help Docs](../commands/help_docs.md#configuration-options).
 | `supported_doc_exts` | [".md", ".mdx", ".rst"] |  |
 | `enable_help_text` | false |  |
 
-
 ## `[github]` {#github}
 
 See [GitHub](../installation/github.md#run-as-a-github-app).
@@ -370,7 +373,6 @@ See [GitHub](../installation/github.md#run-as-a-github-app).
 | `try_fix_invalid_inline_comments` | true |  |
 | `ignore_bot_pr` | true |  |
 | `publish_as_check_run` | false | when true, publish review/description output as GitHub Checks instead of PR comments |
-
 
 ## `[github_action_config]` {#github_action_config}
 
@@ -403,7 +405,6 @@ See [GitHub App](../usage-guide/automations_and_usage.md#github-app).
 | `push_trigger_pending_tasks_ttl` | 300 | GitHub App only. Seconds idle per-PR push-trigger state is kept (other servers: 300); also the dedupe window when webhook_delivery_deduplication is on. |
 | `push_commands` | ["/describe", "/review"] |  |
 
-
 ## `[gitlab]` {#gitlab}
 
 See [GitLab](../usage-guide/automations_and_usage.md#gitlab-webhook).
@@ -428,7 +429,6 @@ See [GitLab](../usage-guide/automations_and_usage.md#gitlab-webhook).
 | `reviewer_commands` | ["/review"] |  |
 | `ignore_user_ids` | [] | Numeric GitLab user IDs whose merge request and note events are skipped, checked before the config.bot_user_indicators display-name match. IDs are stable, unlike display names. Host-only: the check runs before repository settings are loaded (e.g. `GITLAB__IGNORE_USER_IDS=123`). |
 
-
 ## `[gitea]` {#gitea}
 
 See [Gitea](../usage-guide/automations_and_usage.md#gitea-webhook).
@@ -439,7 +439,6 @@ See [Gitea](../usage-guide/automations_and_usage.md#gitea-webhook).
 | `handle_push_trigger` | false |  |
 | `push_commands` | ["/describe", "/review"] |  |
 
-
 ## `[bitbucket]` {#bitbucket}
 
 See [Bitbucket](../usage-guide/automations_and_usage.md#bitbucket-app).
@@ -447,7 +446,6 @@ See [Bitbucket](../usage-guide/automations_and_usage.md#bitbucket-app).
 | Key | Default | Description |
 | --- | --- | --- |
 | `identity_request_timeout` | 30 | positive seconds for authenticated-account verification requests |
-
 
 ## `[bitbucket_app]` {#bitbucket_app}
 
@@ -459,7 +457,6 @@ See [Bitbucket App](../usage-guide/automations_and_usage.md#bitbucket-app).
 | `request_timeout` | 30 | positive seconds for connection and response-read inactivity timeouts |
 | `handle_push_trigger` | false | run push_commands when new commits are pushed to an open PR |
 | `push_commands` | [] |  |
-
 
 ## `[local]` {#local}
 
@@ -477,7 +474,6 @@ See [Supported platforms](../overview/supported_platforms.md#gerrit-and-codecomm
 | `webhook_username` | "" | both are required: the gerrit webhook endpoint rejects every call until they are set |
 | `webhook_password` | "" |  |
 
-
 ## `[bitbucket_server]` {#bitbucket_server}
 
 See [Bitbucket Server](../usage-guide/automations_and_usage.md#bitbucket-server-webhook).
@@ -488,7 +484,6 @@ See [Bitbucket Server](../usage-guide/automations_and_usage.md#bitbucket-server-
 | `handle_push_trigger` | false | run push_commands when new commits are pushed to an open PR |
 | `push_commands` | [] |  |
 
-
 ## `[jira]` {#jira}
 
 See [Ticket context](../core-abilities/fetching_ticket_context.md#jira-integration).
@@ -498,7 +493,6 @@ See [Ticket context](../core-abilities/fetching_ticket_context.md#jira-integrati
 | `cloud_id` | "" | optional UUID for scoped tokens; uses the Atlassian API gateway and is host-only |
 | `jira_requirements_field` | "" | Custom field id holding acceptance criteria / requirements, mapped to the ticket "requirements" section. Instance-specific (e.g. "customfield_10127"); empty disables it. |
 | `project_keys` | ["*"] | Optional allowlist of Jira project keys, e.g. ["PROJ", "OPS"]. When non-empty, key-shaped text with another prefix ("SHA-256", "UTF-8", "ISO-8601") is dropped before any lookup, so it no longer costs an authenticated 404 each. Entries must be plain upper-case keys; a supplied list with no valid entry disables the lookup rather than widening it. Wildcard ["*"] (default) looks up every key found. An empty list ([]) disables Jira ticket lookups. Host-only, like jira_site and jira_api_email: repository settings and comment arguments cannot change them. |
-
 
 ## `[litellm]` {#litellm}
 
@@ -520,7 +514,6 @@ See [Changing a model](../usage-guide/changing_a_model.md#changing-a-model-in-pr
 | `base_models` | {} | Optional: map an opaque request model id (for example a Bedrock application inference profile ARN) to a LiteLLM-priced model id, so run cost is reported instead of unavailable. Default empty; named models are priced by LiteLLM directly and need no entry here. |
 | `cache_control_injection_points` | [] | Optional: enable Anthropic prompt caching via LiteLLM, e.g. [{location = "message", role = "system"}] (https://docs.litellm.ai/docs/tutorials/prompt_caching). PR-Agent forwards these points only for models whose name contains "claude" or that are listed in a Claude thinking override; LiteLLM adds the cache_control blocks. LiteLLM's own default injection (litellm.enable_anthropic_prompt_caching, env LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING, off by default) applies only when no points are configured here, so the two never double-inject. A warning is logged once per process when the points cannot take effect (non-Anthropic model, no prompt-cache support, or a prefix below the model's minimum). |
 
-
 ## `[bedrock]` {#bedrock}
 
 See [Amazon Bedrock](../usage-guide/changing_a_model.md#amazon-bedrock).
@@ -530,7 +523,6 @@ See [Amazon Bedrock](../usage-guide/changing_a_model.md#amazon-bedrock).
 | `guardrail_identifier` | "" | guardrail ID or ARN; empty = disabled. When set, Bedrock models must use "bedrock/converse/..."; other Bedrock routes fail instead of running unguarded |
 | `guardrail_version` | "" | e.g. "1" or "DRAFT"; required when guardrail_identifier is set |
 | `guardrail_trace` | "disabled" | "enabled", "enabled_full" or "disabled" |
-
 
 ## `[openrouter]` {#openrouter}
 
@@ -545,7 +537,6 @@ See [OpenRouter](../usage-guide/changing_a_model.md#openrouter).
 | `reasoning_max_tokens` | 0 | Use a positive value to override global effort and non-none OpenRouter-specific efforts. Keep reasoning disabled for explicit openrouter.reasoning_effort = "none", except on Grok 4.5/4.6, Gemini 3.7/3.8 Flash, Gemini 4 Argon/Hydrogen, and the GPT-6 models whose pages omit "none" (GPT-6 Astra and GPT-6.1 Sol). Clamp "none" to the lowest supported effort there before applying the budget, so a positive budget wins. Keep max_tokens greater than the reasoning budget where the provider requires it. |
 | `max_tokens` | 0 | hard cap on completion tokens for the request; 0 = unset |
 
-
 ## `[model_routing]` — send a small pull request to a cheaper primary model (disabled by default) {#model_routing-send a small pull request to a cheaper primary model (disabled by default)}
 
 See [Model routing](../usage-guide/changing_a_model.md#routing-small-pull-requests-to-a-cheaper-model).
@@ -554,7 +545,6 @@ See [Model routing](../usage-guide/changing_a_model.md#routing-small-pull-reques
 | --- | --- | --- |
 | `enable` | false | Set true to route small pull requests to a cheaper primary model. See [changing a model](changing_a_model.md). |
 | `rules` | [] | Ordered rules using max_hunks, max_files, max_patch_chars, model, and deployment_id. See [changing a model](changing_a_model.md). |
-
 
 ## `[otel]` {#otel}
 
@@ -572,7 +562,6 @@ See [Additional configurations](../usage-guide/additional_configurations.md#buil
 | `include_pr_url` | false | set to true to attach PR URLs to spans (may expose private repo names) |
 | `include_error_details` | false | set to true to attach exception messages and rejected-command text to spans (may expose PR URLs, repo names, or other request content) |
 
-
 ## `[pr_similar_issue]` {#pr_similar_issue}
 
 See [Similar Issues](../commands/similar_issues.md#selecting-a-vector-database).
@@ -584,7 +573,6 @@ See [Similar Issues](../commands/similar_issues.md#selecting-a-vector-database).
 | `max_issues_to_scan` | 500 |  |
 | `vectordb` | "lancedb" | options: "pinecone", "lancedb", "qdrant" |
 
-
 ## `[pinecone]` {#pinecone}
 
 See [Pinecone](../commands/similar_issues.md#pinecone-configuration).
@@ -594,7 +582,6 @@ See [Pinecone](../commands/similar_issues.md#pinecone-configuration).
 | `cloud` | "aws" | Serverless index deployment for the modern SDK. `cloud` is one of "aws", "gcp" or "azure"; pick a `region` offered by that cloud. |
 | `region` | "us-east-1" |  |
 
-
 ## `[lancedb]` {#lancedb}
 
 See [LanceDB](../commands/similar_issues.md#lancedb-configuration).
@@ -602,7 +589,6 @@ See [LanceDB](../commands/similar_issues.md#lancedb-configuration).
 | Key | Default | Description |
 | --- | --- | --- |
 | `uri` | "./lancedb" |  |
-
 
 ## `[qdrant]` {#qdrant}
 
@@ -620,7 +606,6 @@ See [Agent skills](../core-abilities/agent_skills.md#configuration).
 | `paths` | [] | directories to scan recursively for "*/SKILL.md"; supports ~ and $VAR |
 | `max_skills_tokens` | 8000 | token budget for the combined skills_context block |
 
-
 ## `[artifacts]` {#artifacts}
 
 See [CI artifacts](../installation/github.md#ci-artifact-context).
@@ -635,7 +620,6 @@ See [CI artifacts](../installation/github.md#ci-artifact-context).
 | `max_artifact_size` | 50000 | Max artifact size in characters (content is truncated if exceeded) |
 | `truncate_from` | "start" | Which end of the file to keep when truncating: "start" (default, keeps the beginning) or "end" (keeps the tail, where build logs carry their verdict - failure, plan summary or test result). |
 
-
 ## `[mosaico]` {#mosaico}
 
 See [Mosaico server](../installation/mosaico_server.md#what-the-mode-is).
@@ -648,7 +632,6 @@ See [Mosaico server](../installation/mosaico_server.md#what-the-mode-is).
 | `context_history_max_tasks` | 100 | maximum prior tasks considered for a context follow-up; set from 1 to 1000 |
 | `task_store_max_tasks_per_owner` | 1000 | maximum retained MOSAICO tasks per owner; evicted tasks lose follow-up history |
 
-
 ## `[asana]` {#asana}
 
 See [Asana](../core-abilities/fetching_ticket_context.md#asana-integration).
@@ -657,7 +640,6 @@ See [Asana](../core-abilities/fetching_ticket_context.md#asana-integration).
 | --- | --- | --- |
 | `request_timeout` | 10 | seconds allowed for each Asana task API request |
 | `project_gids` | ["*"] | Host-only Asana project GIDs; ["*"] allows all, [] disables lookup. See core-abilities/fetching_ticket_context.md |
-
 
 ## `[linear]` {#linear}
 
@@ -668,7 +650,6 @@ See [Linear](../core-abilities/fetching_ticket_context.md#linear-integration).
 | `request_timeout` | 10 | seconds allowed for each Linear issue API request |
 | `team_keys` | ["*"] | Host-only Linear team keys; ["*"] allows all, [] disables lookup. See core-abilities/fetching_ticket_context.md |
 
-
 ## `[azure_devops]` {#azure_devops}
 
 See [Azure DevOps](../usage-guide/automations_and_usage.md#azure-devops-provider).
@@ -677,7 +658,6 @@ See [Azure DevOps](../usage-guide/automations_and_usage.md#azure-devops-provider
 | --- | --- | --- |
 | `default_comment_status` | "closed" |  |
 
-
 ## `[azure_devops_server]` {#azure_devops_server}
 
 See [Azure DevOps Server](../usage-guide/automations_and_usage.md#azure-devops-webhook).
@@ -685,7 +665,6 @@ See [Azure DevOps Server](../usage-guide/automations_and_usage.md#azure-devops-w
 | Key | Default | Description |
 | --- | --- | --- |
 | `agent_identity` | "" | Host-only GUID, unique name, descriptor, or list; empty resolves review authorship automatically. See installation/azure.md |
-
 
 ## `[push_outputs]` — push command outputs to external sinks without calling git-provider APIs (disabled by default) {#push_outputs-push command outputs to external sinks without calling git-provider APIs (disabled by default)}
 

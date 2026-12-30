@@ -3,6 +3,8 @@ import copy
 import datetime
 import re
 import threading
+import time
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from functools import partial
 
@@ -29,6 +31,7 @@ from pr_agent.algo.comment_identity import (
     parse_commit_review_records,
     render_hidden_marker,
 )
+from pr_agent.algo.deepagents_review import _deepagents_deadline, _deepagents_timeout_seconds, run_deepagents_review
 from pr_agent.algo.deterministic_risk import build_risk_checks
 from pr_agent.algo.findings import Finding
 from pr_agent.algo.git_patch_processing import quote_diff_filename, split_diff_lines
@@ -45,6 +48,7 @@ from pr_agent.algo.inline_comment_dedup import (
     strip_markers,
 )
 from pr_agent.algo.language_handler import filter_bad_extensions
+from pr_agent.algo.local_review_diff import local_review_provider
 from pr_agent.algo.markdown_span import _markdown_code_span
 from pr_agent.algo.merge_verdict import compute_merge_verdict
 from pr_agent.algo.output_models import (
@@ -376,12 +380,21 @@ class PRReviewer:
         self.git_provider = get_git_provider_with_context(pr_url)
         self.args = args
         self.alias_notice = alias_notice
-        self.incremental = self.parse_incremental(args)  # -i command
+        self.review_engine = str(
+            get_settings().pr_reviewer.get("review_engine", "classic") or "classic"
+        ).strip().lower()
+        self.incremental = (
+            IncrementalPR(False) if self.review_engine == "deepagents" else self.parse_incremental(args)
+        )
         if self.incremental and self.incremental.is_incremental:
             self.git_provider.get_incremental_commits(self.incremental)
 
-        self.main_language = get_main_pr_language(
-            self.git_provider.get_languages(), self.git_provider.get_files()
+        # A deepagents scope is fetched locally in run(); do not fetch the hosted PR/MR diff here
+        # just to compute prompt metadata. Both values are filled from the local scope before use.
+        deepagents_engine = self.review_engine == "deepagents"
+        self.main_language = (
+            "" if deepagents_engine
+            else get_main_pr_language(self.git_provider.get_languages(), self.git_provider.get_files())
         )
         self.pr_url = pr_url
         self.ai_handler = ai_handler()
@@ -396,7 +409,10 @@ class PRReviewer:
         self._review_finding_previous_state = None
         self._review_state_preserved = False
         self._pending_sink_output = None
-        defer_pr_context = _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
+        defer_pr_context = (
+            self.review_engine != "deepagents"
+            and _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
+        )
         self._deferred_previous_findings = defer_pr_context
         self._deferred_commit_messages = defer_pr_context or self.incremental.is_incremental
         previous_findings = (
@@ -404,8 +420,9 @@ class PRReviewer:
         )
         self.pr_description, self.pr_description_files = (
             self.git_provider.get_pr_description(split_changes_walkthrough=True))
-        if (self.pr_description_files and get_settings().get("config.is_auto_command", False) and
-                get_settings().get("config.enable_ai_metadata", False)):
+        if (self.review_engine != "deepagents" and self.pr_description_files
+                and get_settings().get("config.is_auto_command", False)
+                and get_settings().get("config.enable_ai_metadata", False)):
             add_ai_metadata_to_diff_files(self.git_provider, self.pr_description_files)
             get_logger().debug("AI metadata added to the this command")
         else:
@@ -421,7 +438,7 @@ class PRReviewer:
             "description": self.pr_description,
             "language": self.main_language,
             "diff": "",  # empty diff for initial calculation
-            "num_pr_files": self.git_provider.get_num_of_files(),
+            "num_pr_files": 0 if deepagents_engine else self.git_provider.get_num_of_files(),
             "num_max_findings": get_settings().pr_reviewer.num_max_findings,
             "require_score": get_settings().pr_reviewer.require_score_review,
             "require_tests": get_settings().pr_reviewer.require_tests_review,
@@ -485,18 +502,35 @@ class PRReviewer:
         return incremental
 
     async def run(self) -> None:
+        engine = getattr(self, "review_engine", "classic")
+        if engine not in ("classic", "deepagents"):
+            error = ValueError("pr_reviewer.review_engine must be 'classic' or 'deepagents'")
+            if self._auto_approval_enabled():
+                self._withdraw_auto_approval("a new review started")
+            self._publish_review_failure(error)
+            if get_settings().config.get("propagate_command_errors", False):
+                raise error
+            return
+        if engine == "deepagents":
+            await self._run_deepagents_engine()
+            return
         if (
             _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
             and not hosted_markdown_export.get()
         ):
             await self._run_per_commit()
             return
+        await self._run_review_with_unchanged_diff_guard()
+
+    async def _run_review_with_unchanged_diff_guard(self) -> None:
         guard = None
         # Incremental review already reviews only what is new.
         if skip_unchanged_diff_configured() and not self.incremental.is_incremental:
             guard = UnchangedDiffGuard("review", self.git_provider)
         if guard is not None and await asyncio.to_thread(guard.should_skip):
             return
+        if getattr(self, "review_engine", "classic") == "deepagents" and self._auto_approval_enabled():
+            self._withdraw_auto_approval("a new review started")
         run_clean = False
         try:
             await self._run_review()
@@ -510,6 +544,55 @@ class PRReviewer:
                 elif self._review_output_touched:
                     await asyncio.to_thread(guard.invalidate)
 
+    async def _run_deepagents_engine(self) -> None:
+        """Use one local whole-MR scope, then follow the ordinary review path."""
+        timeout = _deepagents_timeout_seconds()
+        deadline = _deepagents_deadline(self, timeout)
+        original_provider = self.git_provider
+        stack = AsyncExitStack()
+        budget = None
+        try:
+            try:
+                async def prepare():
+                    local_provider = await stack.enter_async_context(local_review_provider(original_provider))
+                    self.git_provider = local_provider
+                    self.incremental = IncrementalPR(False)
+                    languages = await asyncio.to_thread(original_provider.get_languages)
+                    self.main_language = get_main_pr_language(languages, local_provider.get_files())
+                    self.ai_handler.main_pr_language = self.main_language
+                    if hasattr(self, "vars"):
+                        self.vars["language"] = self.main_language
+                        self.vars["num_pr_files"] = local_provider.get_num_of_files()
+
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise FallbackEligibleError(
+                            f"The deepagents review exceeded its {timeout:g}-second processing budget"
+                        )
+                    async with asyncio.timeout(remaining) as budget:
+                        await prepare()
+                else:
+                    await prepare()
+            except Exception as error:
+                if isinstance(error, TimeoutError) and budget is not None and budget.expired():
+                    error = FallbackEligibleError(
+                        f"The deepagents review exceeded its {timeout:g}-second processing budget"
+                    )
+                if self._auto_approval_enabled():
+                    self._withdraw_auto_approval("a new review started")
+                self.git_provider = original_provider
+                get_logger().error(f"Failed to prepare the deepagents review: {error}")
+                self._publish_review_failure(error)
+                if get_settings().config.get("propagate_command_errors", False):
+                    raise error
+                return
+
+            await self._run_review_with_unchanged_diff_guard()
+        finally:
+            self.git_provider = original_provider
+            await stack.aclose()
+
     async def _review_as_one(self, reason: str, notice: str) -> None:
         get_logger().warning(f"{reason}, skipping per commit review")
         if get_settings().config.publish_output and not get_settings().config.get("is_auto_command", False):
@@ -519,7 +602,7 @@ class PRReviewer:
                 get_logger().exception(f"Failed to publish the per commit review notice, error: {e}")
         await self._run_review()
 
-    def _publish_per_commit_failure(self, error: Exception, detail: str = "") -> None:
+    def _publish_review_failure(self, error: Exception, detail: str = "") -> None:
         record_command_failure()
         if (get_settings().config.publish_output
                 and _as_bool(get_settings().pr_reviewer.get("publish_review_failure_comment", True))
@@ -616,7 +699,7 @@ class PRReviewer:
             reviewed, _, failures = ({}, {}, {}) if commits is None else self._commit_review_records()
         except Exception as e:
             get_logger().error(f"Failed to list the PR commits or the commits already reviewed: {e}")
-            self._publish_per_commit_failure(e)
+            self._publish_review_failure(e)
             if get_settings().config.get("propagate_command_errors", False):
                 raise
             return
@@ -751,7 +834,7 @@ class PRReviewer:
             if unloaded:
                 failed = True
                 first_error = first_error or unloaded[0][1]
-                self._publish_per_commit_failure(
+                self._publish_review_failure(
                     unloaded[0][1], f"\n\n{_UNLOADED_COMMITS_DETAIL}"
                     + ", ".join(f"`{sha}`" for sha, _ in unloaded))
             if (new_records or new_failures or cleared_failures) and get_settings().config.publish_output:
@@ -858,7 +941,8 @@ class PRReviewer:
             self._review_output_touched
         ) = self._review_published = False
         # An approval stands only for a run that finished clean; a new run starts without one.
-        if self._auto_approval_enabled():
+        # Deepagents withdraws after the unchanged-diff guard, or when local setup fails.
+        if getattr(self, "review_engine", "classic") != "deepagents" and self._auto_approval_enabled():
             self._withdraw_auto_approval("a new review started")
         try:
             if not self.git_provider.get_files():
@@ -1589,7 +1673,10 @@ class PRReviewer:
                     ai_handler=ai_handler,
                     output_token_reserve=output_token_reserve,
                 )
-        chunking_enabled = get_settings().pr_reviewer.get("enable_large_pr_chunking", False)
+        chunking_enabled = (
+            getattr(self, "review_engine", "classic") != "deepagents"
+            and get_settings().pr_reviewer.get("enable_large_pr_chunking", False)
+        )
         diff_kwargs = {
             "add_line_numbers_to_hunks": True,
             "disable_extra_lines": False,
@@ -1995,6 +2082,11 @@ class PRReviewer:
         if fitted.optional_text != patches_diff:
             raise FallbackEligibleError(
                 f"The complete packed review diff does not fit the token limit for {model}"
+            )
+
+        if getattr(self, "review_engine", "classic") == "deepagents":
+            return await run_deepagents_review(
+                self, self.git_provider, model, fitted.system_prompt, fitted.user_prompt
             )
 
         response, finish_reason = await self.ai_handler.chat_completion(

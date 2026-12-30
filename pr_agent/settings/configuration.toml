@@ -196,6 +196,8 @@ enable_risk_checks = true # Flag sensitive paths and risky change shapes; adds n
 sensitive_paths = [".github/workflows/**", ".github/actions/**", ".gitlab-ci.yml", "Jenkinsfile*", ".circleci/**", "azure-pipelines*.yml", ".travis.yml", "bitbucket-pipelines.yml", "*CODEOWNERS", ".pr_agent.toml", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements*.txt", "Pipfile", "Pipfile.lock", "pyproject.toml", "poetry.lock", "uv.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "build.gradle*", "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "*Dockerfile*", "docker-compose*.yml", "docker-compose*.yaml", "*.dockerfile", "*.tf", "*.tfvars", "*.hcl", "*migrations*/**", "*migration*", "db/migrate/**", "alembic/**"] # Glob patterns of sensitive paths flagging deterministic review risk findings. See docs/docs/commands/review.md
 extra_risky_shapes = [] # Custom regex patterns flagging risky changes in diff hunks. See docs/docs/commands/review.md
 # general options
+review_engine="classic" # Host-only: "classic" or "deepagents".
+max_total_review_seconds=270 # Shared deepagents timeout; 0 disables it.
 publish_output_no_suggestions=true # Set to "false" if you only need the reviewer's remarks (not labels, not "security audit", etc.) and want to avoid noisy "No major issues detected" comments.
 publish_review_failure_comment=true # Set to false to suppress review failure comments without changing the command's failure status.
 publish_error_details=false # Publish a deterministic, sanitized failure reason in manual review comments. No AI call is used.
@@ -231,6 +233,12 @@ enable_review_coverage_footer=true # Publish warnings about skipped or clipped f
 # into chunks, review each chunk, and merge the per-chunk results into one review.
 enable_large_pr_chunking=false
 max_number_of_calls=3 # maximum number of chunk review calls, used only when enable_large_pr_chunking is true
+
+[deepagents]
+# Host-only LangGraph step limit.
+recursion_limit=25
+# Host-only MCP servers; accepts JSON configuration.
+mcp_servers = {}
 
 [pr_description] # /describe #
 publish_labels=false

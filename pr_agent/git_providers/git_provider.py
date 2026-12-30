@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
 from starlette_context import context
 
@@ -151,6 +151,18 @@ class IncompleteBitbucketPullRequestFilesError(IncompleteProviderPullRequestFile
 
 
 @dataclass(frozen=True)
+class LocalReviewBranches:
+    """Source and target refs used only for an isolated local comparison."""
+
+    source_repository_url: str
+    source_branch: str
+    target_repository_url: str
+    target_branch: str
+    expected_source_sha: str | None = None
+    expected_target_sha: str | None = None
+
+
+@dataclass(frozen=True)
 class FileContentSnapshot:
     """Capture file contents and existence at one revision for a guarded write.
 
@@ -268,8 +280,10 @@ def _clone_authorization_header(repo_url: str) -> str | None:
     parsed = urlsplit(repo_url)
     if parsed.username is None:
         return None
-    credentials = f"{parsed.username}:" if parsed.password is None else f"{parsed.username}:{parsed.password}"
-    encoded = base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+    credentials = unquote_to_bytes(parsed.username) + b":"
+    if parsed.password is not None:
+        credentials += unquote_to_bytes(parsed.password)
+    encoded = base64.b64encode(credentials).decode("ascii")
     return f"Authorization: Basic {encoded}"
 
 _GLOBAL_SETTINGS_CACHE: dict = {}
@@ -568,6 +582,10 @@ class GitProvider(ABC):
         get_logger().warning("Not implemented! Returning None")
         return None
 
+    def _get_clone_authorization_header(self, repo_url: str) -> str | None:
+        """Return the HTTP authentication for a token-bearing clone URL."""
+        return _clone_authorization_header(repo_url)
+
     # Run a shallow, blob-filtered clone in a subprocess so the timeout can terminate the operation.
     # Failures propagate to clone(), which handles and logs them.
     def _clone_inner(self, repo_url: str, dest_folder: str, operation_timeout_in_seconds: int=None) -> None:
@@ -585,7 +603,7 @@ class GitProvider(ABC):
         # that config to the subprocesses it spawns (including git-remote-http) without
         # putting the credential on any command line.
         clean_repo_url = _URL_USERINFO_RE.sub(lambda match: match.group("scheme"), repo_url)
-        authorization_header = _clone_authorization_header(repo_url)
+        authorization_header = self._get_clone_authorization_header(repo_url)
         if clean_repo_url != repo_url and authorization_header is not None:
             inherited_count = int(ssl_env.get("GIT_CONFIG_COUNT", "0"))
             ssl_env = {
@@ -595,12 +613,12 @@ class GitProvider(ABC):
                 "GIT_CONFIG_COUNT": str(inherited_count + 1),
             }
 
-        subprocess.run([
-            "git", "clone",
-            "--filter=blob:none",
-            "--depth", "1",
-            clean_repo_url, dest_folder
-        ], env=ssl_env, check=True,  # check=True will raise an exception if the command fails
+        # Git reapplies extra headers to redirected requests, so do not follow them with credentials.
+        command = ["git"]
+        if clean_repo_url != repo_url and authorization_header is not None:
+            command += ["-c", "http.followRedirects=false"]
+        command += ["clone", "--filter=blob:none", "--depth", "1", clean_repo_url, dest_folder]
+        subprocess.run(command, env=ssl_env, check=True,  # check=True will raise an exception if the command fails
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=operation_timeout_in_seconds)
 
     CLONE_TIMEOUT_SEC = 20
@@ -787,6 +805,16 @@ class GitProvider(ABC):
 
         total = sum(lang_count.values()) or 1
         return {lang: count / total * 100 for lang, count in lang_count.items()}
+
+    def get_local_review_branches(self) -> LocalReviewBranches:
+        """Describe refs for deepagents; providers without Git metadata reject this engine."""
+        raise ValueError("The deepagents review engine is not supported by this git provider")
+
+    def search_repository_files(
+        self, *, query: str, revision: str, sha: str, path_prefix: str = "", limit: int = 20
+    ) -> list[dict]:
+        """Return candidate paths from provider code search; callers verify them at ``sha``."""
+        raise ValueError("Repository code search is not supported by this git provider")
 
     @abstractmethod
     def get_pr_branch(self):

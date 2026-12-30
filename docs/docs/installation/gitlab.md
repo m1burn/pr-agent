@@ -250,6 +250,10 @@ state file under `polling_data_dir`:
 - **Closed MRs** are pruned from state each cycle, so reopening an MR treats it
   as new.
 
+The poller also tracks each MR's target branch. A target-branch change revokes
+PR-Agent's prior approval without running commands, even when push triggers are
+disabled or the MR author is a bot.
+
 Reviewer-assignment commands (`gitlab.handle_reviewer_assignment`) are only
 available through webhooks; the poller does not track reviewer changes.
 

@@ -100,6 +100,12 @@ def test_bind_uses_port_or_default(monkeypatch, port, expected):
     assert runpy.run_path(gunicorn_config.__file__)["bind"] == f"0.0.0.0:{expected}"
 
 
+def test_bind_rejects_a_non_integer_port(monkeypatch):
+    monkeypatch.setenv("PORT", "abc")
+    with pytest.raises(ValueError):
+        runpy.run_path(gunicorn_config.__file__)
+
+
 class TestComputeWorkers:
     def test_explicit_override_wins(self, monkeypatch, tmp_path):
         write_cgroup_v2(monkeypatch, tmp_path, "100000 100000\n")

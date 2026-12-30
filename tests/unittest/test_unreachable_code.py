@@ -54,6 +54,13 @@ _ALLOWLIST = {
         "pr_agent/algo/ai_handlers/cloud_auth.py",
         "get_aws_region",
     ): "google.auth.aws.AwsSecurityCredentialsSupplier interface method, called by google-auth",
+    **{
+        ("pr_agent/algo/deepagents_review.py", name): "LangChain callback interface method"
+        for name in (
+            "on_chat_model_start", "on_chat_model_end", "on_chat_model_error",
+            "on_llm_end", "on_llm_error", "on_tool_start", "on_tool_end", "on_tool_error",
+        )
+    },
 }
 
 

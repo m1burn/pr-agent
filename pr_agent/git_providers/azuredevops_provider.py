@@ -46,6 +46,7 @@ from .git_provider import (
     CodeSuggestionThread,
     GitProvider,
     IncrementalPR,
+    LocalReviewBranches,
     cache_languages,
 )
 
@@ -1487,6 +1488,108 @@ class AzureDevopsProvider(GitProvider):
 
         return self._language_percentages(f.path for f in files if f.git_object_type == "blob")
 
+    def get_local_review_branches(self) -> LocalReviewBranches:
+        self._get_pr()
+        target_repository = self._get_repo()
+        fork_source = getattr(self.pr, "fork_source", None)
+        source_repository = getattr(fork_source, "repository", None) or target_repository
+        source_remote_url = getattr(source_repository, "remote_url", None)
+        if not source_remote_url and getattr(source_repository, "id", None):
+            source_project = getattr(source_repository, "project", None)
+            source_project_id = (
+                getattr(source_project, "id", None) or getattr(source_project, "name", None)
+            )
+            source_repository = self.azure_devops_client.get_repository(
+                project=source_project_id, repository_id=source_repository.id
+            )
+            if fork_source is not None:
+                fork_source.repository = source_repository
+        target_branch = self.pr.target_ref_name.removeprefix("refs/heads/")
+        # Target-only pushes do not refresh last_merge_target_commit; validate the same live ref we fetch.
+        target_head = self.azure_devops_client.get_branch(
+            repository_id=target_repository.id, name=target_branch, project=self.workspace_slug
+        )
+        return LocalReviewBranches(
+            source_repository_url=getattr(source_repository, "remote_url", None),
+            source_branch=self.pr.source_ref_name.removeprefix("refs/heads/"),
+            target_repository_url=target_repository.remote_url,
+            target_branch=target_branch,
+            expected_source_sha=getattr(getattr(self.pr, "last_merge_source_commit", None), "commit_id", None),
+            expected_target_sha=target_head.commit.commit_id,
+        )
+
+    def search_repository_files(
+        self, *, query: str, revision: str, sha: str, path_prefix: str = "", limit: int = 20
+    ) -> list[dict]:
+        from azure.devops.released.search import CodeSearchRequest
+
+        if revision == "source":
+            fork_source = getattr(self.pr, "fork_source", None)
+            repository = getattr(fork_source, "repository", None) or self._get_repo()
+            project = getattr(repository, "project", None)
+            project_id = getattr(project, "id", None) or getattr(project, "name", None)
+            branch = self.pr.source_ref_name.removeprefix("refs/heads/")
+        elif revision == "target":
+            repository = self._get_repo()
+            project_id = self.workspace_slug
+            branch = self.pr.target_ref_name.removeprefix("refs/heads/")
+        else:
+            raise ValueError("revision must be 'source' or 'target'")
+        if (getattr(repository, "is_fork", False)
+                or revision == "source" and getattr(self.pr, "fork_source", None) is not None):
+            raise ValueError("Azure DevOps code search does not support forked repositories")
+        connection = getattr(self, "_azure_devops_connection", None)
+        repository_name = getattr(repository, "name", None) or self.repo_slug
+        if connection is None or not project_id:
+            raise ValueError("Azure DevOps code search is unavailable for this pull request")
+        search_client = connection.clients.get_search_client()
+        response = search_client.fetch_code_search_results(
+            CodeSearchRequest(
+                search_text=query,
+                filters={"Repository": [repository_name], "Branch": [branch]},
+                top=limit,
+                include_snippet=True,
+            ),
+            project=project_id,
+        )
+        return [
+            {"path": result.path}
+            for result in (getattr(response, "results", None) or ())
+            if getattr(result, "path", None)
+        ]
+
+    def _prepare_clone_url_with_token(self, repo_url_to_clone: str) -> str | None:
+        parsed = urlparse(repo_url_to_clone)
+        token = getattr(self, "_git_access_token", None)
+        connection = getattr(self, "_azure_devops_connection", None)
+        configured = urlparse(getattr(connection, "base_url", ""))
+        configured_host = configured.netloc.rsplit("@", 1)[-1].lower()
+        configured_hostname = (configured.hostname or "").lower()
+        allowed_hosts = {configured_host}
+        organization = configured.path.strip("/").split("/")[0].lower()
+        if configured_hostname == "dev.azure.com" and organization:
+            # Azure still serves the same organization through its legacy URL form.
+            allowed_hosts.add(f"{organization}.visualstudio.com")
+        elif configured_hostname.endswith(".visualstudio.com"):
+            organization = configured_hostname.removesuffix(".visualstudio.com")
+            allowed_hosts.add("dev.azure.com")
+        host = parsed.netloc.rsplit("@", 1)[-1].lower()
+        # An explicit HTTPS default port names the same host as a URL that omits it.
+        comparison_host = host.removesuffix(":443")
+        allowed_hosts = {host.removesuffix(":443") for host in allowed_hosts}
+        url_organization = parsed.path.strip("/").split("/")[0].lower()
+        if (parsed.scheme != "https" or not parsed.netloc or not token
+                or comparison_host not in allowed_hosts
+                or comparison_host == "dev.azure.com" and url_organization != organization):
+            return None
+        credentials = f"pr-agent:{quote(token, safe='')}"
+        return parsed._replace(netloc=f"{credentials}@{host}").geturl()
+
+    def _get_clone_authorization_header(self, repo_url: str) -> str | None:
+        if getattr(self, "_git_access_token_is_bearer", False):
+            return f"Authorization: Bearer {self._git_access_token}"
+        return super()._get_clone_authorization_header(repo_url)
+
     def get_pr_branch(self):
         pr_info = self.azure_devops_client.get_pull_request_by_id(
             project=self.workspace_slug, pull_request_id=self.pr_num
@@ -1876,6 +1979,8 @@ class AzureDevopsProvider(GitProvider):
                 get_logger().error(f"No PAT found in settings, and Azure Default Authentication failed, error: {e}")
                 raise
 
+        self._git_access_token = auth_token
+        self._git_access_token_is_bearer = not bool(pat)
         credentials = BasicAuthentication("", auth_token)
         azure_devops_connection = Connection(base_url=org, creds=credentials)
         self._azure_devops_connection = azure_devops_connection

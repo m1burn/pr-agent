@@ -1483,8 +1483,10 @@ class LiteLLMAIHandler(BaseAiHandler):
     @staticmethod
     def _is_gpt5_model(model: str) -> bool:
         """Return whether a routed model belongs to the GPT-5 family."""
-        model_base = _strip_openai_azure_prefixes(model.removeprefix("openrouter/"))
-        return model_base.startswith("gpt-5")
+        model_base = model.removeprefix("openrouter/")
+        if model_base.startswith(("azure_ai/", "aiohttp_openai/")):
+            model_base = model_base.split("/", 1)[1]
+        return _strip_openai_azure_prefixes(model_base).startswith("gpt-5")
 
     def _captured_terra_api_base(self, model: str, custom_llm_provider: str) -> str | None:
         """Use the endpoint selected at initialization, including OpenAI's native default."""

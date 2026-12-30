@@ -17,6 +17,7 @@ from urllib.parse import quote, urlparse
 import gitlab
 from gitlab import (
     GitlabAuthenticationError,
+    GitlabConnectionError,
     GitlabCreateError,
     GitlabError,
     GitlabGetError,
@@ -72,6 +73,7 @@ from .git_provider import (
     GitProvider,
     IncompleteProviderPullRequestFilesError,
     IncrementalPR,
+    LocalReviewBranches,
     PRCommit,
     commit_patch_fingerprint,
     get_cached_global_settings,
@@ -2253,9 +2255,15 @@ class GitLabProvider(GitProvider):
             latest_sha = getattr(latest, "sha", None)
             old_target = getattr(self.mr, "target_branch", None)
             new_target = getattr(latest, "target_branch", None)
+            verify_live_target = getattr(self, "_cleanup_verify_live_target", False)
+            if verify_live_target:
+                target_project = self.gl.projects.get(self.id_project, lazy=True)
+                target_head = target_project.branches.get(new_target)
+                if getattr(target_head, "commit", {}).get("id") != expected_start:
+                    return False
             return (isinstance(latest_head, str) and bool(latest_head)
                     and latest_head == head_sha
-                    and latest_start == expected_start
+                    and (verify_live_target or latest_start == expected_start)
                     and (not isinstance(old_target, str) or not old_target or old_target == new_target)
                     and (not isinstance(latest_sha, str) or not latest_sha or latest_sha == latest_head))
         except (GitlabError, RequestException, AttributeError, TypeError):
@@ -2800,11 +2808,24 @@ class GitLabProvider(GitProvider):
             get_logger().error('No diffs found for the merge request.')
             return None
         latest_diff = all_diffs[0]
-        if any(getattr(latest_diff, f"{key}_commit_sha", None) != refs[f"{key}_sha"]
+        if all(getattr(latest_diff, f"{key}_commit_sha", None) == refs[f"{key}_sha"]
                for key in ("base", "start", "head")):
-            get_logger().warning('Latest GitLab diff version differs from the reviewed refs; skipping suggestion.')
-            return None
-        return latest_diff
+            return latest_diff
+        # The MR may have advanced after the review refs were pinned. Find that exact
+        # version instead of failing merely because it is no longer the newest one.
+        for diff in self.mr.diffs.list(iterator=True, per_page=50):
+            if all(getattr(diff, f"{key}_commit_sha", None) == refs[f"{key}_sha"]
+                   for key in ("base", "start", "head")):
+                get_logger().info('Found the reviewed GitLab diff version for suggestion positioning')
+                return diff
+        if (getattr(latest_diff, "base_commit_sha", None) == refs["base_sha"]
+                and getattr(latest_diff, "start_commit_sha", None) is not None
+                and getattr(latest_diff, "head_commit_sha", None) == refs["head_sha"]):
+            # The reviewed version is unavailable, but only the target changed without moving
+            # the merge base. The unchanged source and base can still anchor comments safely.
+            return latest_diff
+        get_logger().warning('Could not find a GitLab diff version matching the reviewed refs; skipping suggestion.')
+        return None
 
     @staticmethod
     def _is_unanchored_line_draft(draft) -> bool:
@@ -3014,6 +3035,56 @@ class GitLabProvider(GitProvider):
         if not hasattr(self, "_languages"):
             self._languages = self.gl.projects.get(self.id_project, lazy=True).languages()
         return self._languages
+
+    def get_local_review_branches(self) -> LocalReviewBranches:
+        self.mr = self._get_merge_request()
+        source_project_id = getattr(self.mr, "source_project_id", None) or self.id_project
+        source_project = self.gl.projects.get(source_project_id)
+        target_project = (
+            source_project if str(source_project_id) == str(self.id_project)
+            else self.gl.projects.get(self.id_project)
+        )
+        diff_refs = getattr(self.mr, "diff_refs", None)
+        if not isinstance(diff_refs, dict):
+            diff_refs = {}
+        # start_sha is the target HEAD when the latest source diff was created. Target-only pushes
+        # do not create that diff version, so resolve the branch actually fetched by the local review.
+        target_head = target_project.branches.get(self.mr.target_branch)
+        return LocalReviewBranches(
+            source_repository_url=source_project.http_url_to_repo,
+            source_branch=self.mr.source_branch,
+            target_repository_url=target_project.http_url_to_repo,
+            target_branch=self.mr.target_branch,
+            expected_source_sha=diff_refs.get("head_sha") or getattr(self.mr, "sha", None),
+            expected_target_sha=target_head.commit["id"],
+        )
+
+    def search_repository_files(
+        self, *, query: str, revision: str, sha: str, path_prefix: str = "", limit: int = 20
+    ) -> list[dict]:
+        if revision == "source":
+            project_id = getattr(self.mr, "source_project_id", None) or self.id_project
+            branch = self.mr.source_branch
+        elif revision == "target":
+            project_id = self.id_project
+            branch = self.mr.target_branch
+        else:
+            raise ValueError("revision must be 'source' or 'target'")
+        project = self.gl.projects.get(project_id, lazy=True)
+        for attempt in range(2):
+            try:
+                rows = project.search("blobs", query, ref=branch, per_page=limit)
+                break
+            except (GitlabConnectionError, RequestsConnectionError):
+                if attempt:
+                    raise
+                get_logger().warning(f"GitLab code search connection failed for {self.id_project}; retrying once")
+                time.sleep(0.25)
+        return [
+            {"path": row.get("path") or row.get("filename")}
+            for row in rows
+            if isinstance(row, dict) and (row.get("path") or row.get("filename"))
+        ]
 
     def get_pr_branch(self):
         return self.mr.source_branch
@@ -3633,14 +3704,18 @@ class GitLabProvider(GitProvider):
 
     #Clone related
     def _prepare_clone_url_with_token(self, repo_url_to_clone: str) -> str | None:
-        if "gitlab." not in repo_url_to_clone:
-            get_logger().error(f"Repo URL: {redact_credentials(repo_url_to_clone)} is not a valid gitlab URL.")
-            return None
-        (scheme, base_url) = repo_url_to_clone.split("gitlab.")
         access_token = getattr(self.gl, 'oauth_token', None) or getattr(self.gl, 'private_token', None)
-        if not all([scheme, access_token, base_url]):
-            get_logger().error(f"Either no access token found, or repo URL: {redact_credentials(repo_url_to_clone)} "
-                               f"is missing prefix: {redact_credentials(scheme)} and/or base URL: {base_url}.")
+        parsed = urlparse(repo_url_to_clone)
+        configured = urlparse(getattr(self, "gitlab_url", ""))
+        host = parsed.netloc.rsplit("@", 1)[-1].lower()
+        configured_host = configured.netloc.rsplit("@", 1)[-1].lower()
+        # An explicit default port names the same host as a URL that omits it.
+        default_port_suffix = ":443" if parsed.scheme.lower() == "https" else ":80"
+        comparison_host = host.removesuffix(default_port_suffix)
+        configured_host = configured_host.removesuffix(default_port_suffix)
+        if (parsed.scheme not in ("http", "https") or not parsed.netloc or not access_token
+                or parsed.scheme.lower() != configured.scheme.lower() or comparison_host != configured_host):
+            get_logger().error(f"Cannot prepare an authenticated clone URL for {redact_credentials(repo_url_to_clone)}")
             return None
 
         #Note that the ""official"" method found here:
@@ -3651,5 +3726,4 @@ class GitLabProvider(GitProvider):
         # Then to clone one will issue: 'git clone
         # https://oauth2:<access token>@gitlab.codium-inc.com/qodo/autoscraper.git'
 
-        clone_url = f"{scheme}oauth2:{access_token}@gitlab.{base_url}"
-        return clone_url
+        return parsed._replace(netloc=f"oauth2:{quote(access_token, safe='')}@{host}").geturl()
