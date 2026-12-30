@@ -108,6 +108,10 @@ class TestConvertToMarkdown:
         mock_git_provider = Mock()
         reference_link = 'https://github.com/qodo/pr-agent/pull/1/files#diff-hashvalue-R174'
         mock_git_provider.get_line_link.return_value = reference_link
+        issue_line = (
+            f"<a href='{reference_link}'><strong>Code Smell</strong></a> "
+            f"<code><em>src/utils.py:30-50</em></code><br>The function is too long and complex."
+        )
 
         expected_output = textwrap.dedent(f"""\
             ## PR Reviewer Guide 🔍
@@ -117,7 +121,7 @@ class TestConvertToMarkdown:
             <table>
             <tr><td>⚡&nbsp;<strong>Recommended focus areas for review</strong><br><br>
 
-            <a href='{reference_link}'><strong>Code Smell</strong></a><br>The function is too long and complex.
+            {issue_line}
 
             </td></tr>
             </table>
@@ -125,6 +129,143 @@ class TestConvertToMarkdown:
 
         assert convert_to_markdown_v2(input_data, git_provider=mock_git_provider).strip() == expected_output.strip()
         mock_git_provider.get_line_link.assert_called_with('src/utils.py', 30, 50)
+
+    def test_key_issue_file_location_escapes_html(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/<T>&utils.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+
+        output = convert_to_markdown_v2(input_data)
+
+        assert '<em>src/&lt;T&gt;&amp;utils.py:30-50</em>' in output
+
+    @pytest.mark.parametrize("gfm", [True, False])
+    def test_key_issue_file_location_escapes_line_breaks(self, gfm):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/a\r\nb.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+
+        output = convert_to_markdown_v2(input_data, gfm_supported=gfm)
+
+        expected_location = 'src/a&#13;&#10;b.py:30-50' if gfm else r'src/a\r\nb.py:30-50'
+        assert expected_location in output
+
+    def test_key_issue_file_location_escapes_markdown_with_gfm(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/*utils*$price$~~cached~~.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+
+        output = convert_to_markdown_v2(input_data)
+
+        assert '<em>src/&#42;utils&#42;&#36;price&#36;&#126;&#126;cached&#126;&#126;.py:30-50</em>' in output
+
+    @pytest.mark.parametrize("gfm,expected_location", [
+        (True, '<code><em>src/@user:warning:{+added+}.py:30-50</em></code>'),
+        (False, '*`src/@user:warning:{+added+}.py:30-50`*'),
+    ])
+    def test_key_issue_file_location_avoids_provider_postprocessing(self, gfm, expected_location):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/@user:warning:{+added+}.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+
+        output = convert_to_markdown_v2(input_data, gfm_supported=gfm)
+
+        assert expected_location in output
+
+    def test_key_issue_file_location_escapes_markdown_inside_details(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/*utils*$price$~~cached~~.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+        mock_git_provider = Mock()
+        mock_git_provider.get_line_link.return_value = 'https://example.com/line'
+
+        with patch('pr_agent.algo.utils.extract_relevant_lines_str', return_value='code'):
+            output = convert_to_markdown_v2(input_data, git_provider=mock_git_provider)
+
+        assert '<details><summary>' in output
+        assert '<em>src/&#42;utils&#42;&#36;price&#36;&#126;&#126;cached&#126;&#126;.py:30-50</em>' in output
+
+    def test_key_issue_file_location_avoids_backslashes_when_unsupported(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/my_[utils]*.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+        mock_git_provider = Mock()
+        mock_git_provider.is_supported.return_value = False
+        mock_git_provider.get_line_link.return_value = None
+
+        output = convert_to_markdown_v2(input_data, gfm_supported=False, git_provider=mock_git_provider)
+
+        assert '**Code Smell** *`src/my_[utils]*.py:30-50`*' in output
+        mock_git_provider.is_supported.assert_not_called()
+
+    def test_key_issue_file_location_avoids_unsupported_backslash_escapes(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/$price$~~cached~~|utils.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+        mock_git_provider = Mock()
+        mock_git_provider.is_supported.return_value = True
+        mock_git_provider.get_line_link.return_value = None
+
+        output = convert_to_markdown_v2(input_data, gfm_supported=False, git_provider=mock_git_provider)
+
+        location = 'src/$price$~~cached~~|utils.py:30-50'
+        assert f'**Code Smell** *`{location}`*' in output
+        mock_git_provider.is_supported.assert_not_called()
+
+    def test_key_issue_file_location_preserves_apostrophe_without_gfm(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': "src/it's.py",
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+
+        output = convert_to_markdown_v2(input_data, gfm_supported=False)
+
+        assert "**Code Smell** *`src/it's.py:30-50`*" in output
+
+    def test_key_issue_file_location_uses_markdown_without_gfm(self):
+        input_data = {'review': {'key_issues_to_review': [{
+            'relevant_file': 'src/my_[`utils`]*.py',
+            'issue_header': 'Code Smell',
+            'issue_content': 'The function is too long and complex.',
+            'start_line': 30,
+            'end_line': 50,
+        }]}}
+
+        output = convert_to_markdown_v2(input_data, gfm_supported=False)
+
+        assert '**Code Smell** *``src/my_[`utils`]*.py:30-50``*' in output
+        assert '<em>' not in output
 
     def test_key_issue_with_non_string_text_is_skipped_without_render_error(self):
         input_data = {'review': {'key_issues_to_review': [{
@@ -190,7 +331,7 @@ class TestConvertToMarkdown:
 
         output = convert_to_markdown_v2(input_data)
 
-        assert '<strong></strong><br>The function needs review.' in output
+        assert '<strong></strong> <code><em>src/utils.py:30-50</em></code><br>The function needs review.' in output
 
     @pytest.mark.parametrize("gfm", [True, False])
     def test_summary_shows_fix_for_findings_left_in_summary(self, gfm):
